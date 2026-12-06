@@ -1,0 +1,50 @@
+# Azure resources
+
+These resources have been created for this repository's work. All of them are
+in resource group `rg-euthyna-social`, in `westus2`.
+
+| Resource | As created |
+|---|---|
+| Log Analytics workspace `log-euthyna-social` | 30-day retention |
+| Container Apps environment `euthyna-social-env` | Logs to `log-euthyna-social` |
+| Container App `social` | External ingress on port 8080, at `social.whitewave-c5d00cd8.westus2.azurecontainerapps.io`. 0.25 vCPU, 0.5 GiB, 0 to 1 replicas. Runs a placeholder image. `mi-social` is attached, and its client ID is in the `AZURE_CLIENT_ID` environment variable. |
+| Postgres Flexible Server `euthyna-social-pg` | Postgres 17, B1ms, 32 GB. Entra sign-in only. The firewall admits Azure services. Database `social`. |
+| Storage account `euthynasocial` | Shared keys disabled, no public blob access. Container `jetstream`, where a lifecycle rule deletes blobs 7 days after they are created. |
+| Managed identity `mi-social` | For a running service |
+| Managed identity `mi-social-deploy` | For deploys from GitHub Actions |
+
+## Grants
+
+**`mi-social`:**
+- Storage Blob Data Contributor on `euthynasocial`.
+- A Postgres role, `mi-social`, with USAGE and CREATE on the `public` schema
+  of `social`.
+
+**`mi-social-deploy`:**
+- Container Apps Contributor on the resource group.
+- Managed Identity Operator on `mi-social`.
+- Postgres Entra admin on `euthyna-social-pg`, and owner of `social`.
+- A federated credential trusting this repository's `production` environment.
+
+## Entra ID
+
+| App registration | Client ID |
+|---|---|
+| `euthyna-social-mcp`, the resource for an MCP server. Scope `access_as_user`; app role `Social.Read`, which a principal must hold to get a token | `636c4e39-a881-447f-aff0-4f17b887913c` |
+| `euthyna-social-mcp-client`, a public client for MCP clients | `0b188d53-6c89-4e94-b073-9e15b72156de` |
+
+Tenant: `396b8025-479d-428b-9ff5-19ab1b5d7648`.
+
+## GitHub environment `production`
+
+Only `main` can deploy to it.
+
+| Variable | Value |
+|---|---|
+| `AZURE_CLIENT_ID` | `c380ec37-724c-4f44-a100-aafc0cdbef9c` (`mi-social-deploy`) |
+| `AZURE_TENANT_ID` | `396b8025-479d-428b-9ff5-19ab1b5d7648` |
+| `AZURE_SUBSCRIPTION_ID` | `a7987d0b-cd01-4cc6-9adb-25aabb0663ea` |
+| `AZURE_RESOURCE_GROUP` | `rg-euthyna-social` |
+| `CONTAINER_APP` | `social` |
+
+Actions logs are kept for 7 days.
