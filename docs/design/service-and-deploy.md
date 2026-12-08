@@ -23,14 +23,19 @@ package manager, and a non-root user.
 
 `.github/workflows/build-deploy.yml` does everything:
 
-- **Every pull request** is type-checked and tested, and its image is built, so
-  a Dockerfile that won't build fails before merge. Nothing is pushed or
-  deployed.
-- **A push to `main`** builds the image, pushes it to
+- **Every pull request that changes the service** is tested, and its image is
+  built, so a Dockerfile that won't build fails before merge. Nothing is pushed
+  or deployed.
+- **A push to `main` that changes the service** builds the image, pushes it to
   `ghcr.io/projecteuthyna/social`, tagged with the commit, and updates the
   `social` Container App to it in the `production` environment. The job then
   waits until `/healthz` reports the new commit, and fails if it doesn't within
   five minutes.
+
+"Changes the service" means a path under `src/` or `tests/`, the Dockerfile,
+the build settings (`global.json`, `Directory.Build.props`, `Social.slnx`,
+`.dockerignore`), or the workflow itself. A change to docs alone runs nothing.
+To redeploy without a change, run the workflow by hand from `main`.
 
 The image must be **public** on ghcr.io. The Container App pulls it without
 credentials, because pulling a private package would need a registry token,
