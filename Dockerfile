@@ -1,18 +1,20 @@
-# The service runs its TypeScript directly: Node strips the types, so there is
-# no build step and the image holds the source as committed.
-FROM node:24-slim
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
+WORKDIR /src
+COPY global.json Directory.Build.props ./
+COPY src/Social/Social.csproj src/Social/
+RUN dotnet restore src/Social/Social.csproj
+COPY src/ src/
+RUN dotnet publish src/Social/Social.csproj -c Release -o /app --no-restore
 
+# Chiseled: no shell or package manager, and it runs as a non-root user.
+# ASP.NET Core listens on 8080, which the Container App's ingress targets.
+FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled
 WORKDIR /app
-ENV NODE_ENV=production
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
-COPY src ./src
+COPY --from=build /app .
 
 # The commit the image was built from, reported by /healthz.
 ARG VERSION=dev
-ENV VERSION=$VERSION PORT=8080
+ENV VERSION=$VERSION
 
-USER node
 EXPOSE 8080
-# Node directly, not npm, so SIGTERM reaches the process.
-CMD ["node", "src/main.ts"]
+ENTRYPOINT ["dotnet", "Social.dll"]

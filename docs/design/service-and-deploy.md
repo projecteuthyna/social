@@ -2,17 +2,22 @@
 
 Decided 2026-12-08.
 
-## TypeScript on Node
+## .NET 11
 
-The platform is written in TypeScript and runs on Node 24, the current LTS.
-Bluesky's official SDK and the reference MCP SDK are both TypeScript, and the
-platform's core work is talking to Bluesky and serving tools to agents. The
-website is TypeScript already.
+The platform is written in C# on .NET 11 and ASP.NET Core, matching the rest of
+Project Euthyna's services: `global.json` pins SDK 11.0.100 with
+`rollForward: latestFeature`, as the knowledge base does, and projects target
+`net11.0`. One stack means one set of conventions across the system. .NET is
+also first-class for what the platform leans on most: Entra ID and managed
+identities, Dataverse and SharePoint, and the Copilot agents, which the
+official C# MCP SDK serves.
 
-Node runs the TypeScript directly by stripping its types, so there is no build
-step: the image holds the source as committed, and `tsc` only checks types. The
-code is limited to syntax that can be erased (`erasableSyntaxOnly`): no enums,
-no namespaces, no parameter properties.
+Bluesky's own SDK is TypeScript, which doesn't weigh much: Jetstream is JSON
+over a WebSocket, and Bluesky's API is plain HTTP.
+
+Tests use xUnit v3 on Microsoft.Testing.Platform (`dotnet test --solution
+Social.slnx`). The runtime image is the chiseled ASP.NET one: no shell or
+package manager, and a non-root user.
 
 ## Deploy
 
