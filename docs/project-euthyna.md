@@ -69,4 +69,7 @@ source, from the knowledge base or the Newsroom.
 - **Kit** is the Claude Code agent that does most of the development work on the
   rest of the system.
 - **Copilot agents** do the newsroom's work, and will do much of the social
-  media work.
+  media work:
+  - **Adrian**, Chief Political Correspondent.
+  - **Wren**, Managing Editor.
+  - **Calloway**, Chief of Staff.
