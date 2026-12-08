@@ -3,11 +3,33 @@ name: Build and deploy
 # Pull requests are checked and their image built, but nothing is pushed or
 # deployed. A push to main builds, pushes to ghcr.io and deploys to production.
 # The repository is public, and so is this log: print states, never data.
+#
+# Only changes to what goes into the service or its image run this workflow:
+# a change to docs alone neither tests nor deploys. To deploy without a
+# change, run the workflow by hand from main.
 
 on:
   pull_request:
+    paths:
+      - src/**
+      - tests/**
+      - Dockerfile
+      - .dockerignore
+      - global.json
+      - Directory.Build.props
+      - Social.slnx
+      - .github/workflows/build-deploy.yml
   push:
     branches: [main]
+    paths:
+      - src/**
+      - tests/**
+      - Dockerfile
+      - .dockerignore
+      - global.json
+      - Directory.Build.props
+      - Social.slnx
+      - .github/workflows/build-deploy.yml
   workflow_dispatch:
 
 permissions:
