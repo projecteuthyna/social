@@ -35,8 +35,12 @@ information.
 **The Newsroom Engine** sweeps data from the knowledge base into an Azure SQL
 database, where it is the data behind the website.
 
-**The website** reads that data through an API. OpenAPI documentation for it is
-in progress.
+**The website** reads that data through an API: the public record (legislation,
+votes, members, committees and nominations for Congress, the states and cities)
+and the stories the Newsroom has published. It is read-only and open without
+signing in, and it publishes an
+[OpenAPI document](https://projecteuthyna.com/api/openapi/public.json)
+generated from the deployed API.
 
 **The Copilot agents** reach a workflow engine through the Newsroom MCP server.
 With the workflow engine and the knowledge base, they create and edit news
