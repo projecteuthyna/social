@@ -1,0 +1,105 @@
+name: Build and deploy
+
+# Pull requests are checked and their image built, but nothing is pushed or
+# deployed. A push to main builds, pushes to ghcr.io and deploys to production.
+# The repository is public, and so is this log: print states, never data.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/projecteuthyna/social
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          build-args: VERSION=${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+      APP: ${{ vars.CONTAINER_APP }}
+    steps:
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # One replica, always on: the service will hold a live connection to
+      # Bluesky's Jetstream, which stops when the app scales to zero.
+      - name: Deploy the image
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors
+          az containerapp update -n "$APP" -g "$RG" \
+            --image "$IMAGE:$GITHUB_SHA" \
+            --min-replicas 1 --max-replicas 1 \
+            --output none --only-show-errors
+
+      - name: Wait for the new version to serve
+        run: |
+          fqdn=$(az containerapp show -n "$APP" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv)
+          revision=$(az containerapp show -n "$APP" -g "$RG" --query properties.latestRevisionName -o tsv)
+          for attempt in $(seq 1 30); do
+            serving=$(curl -fsS --max-time 10 "https://$fqdn/healthz" | jq -r .version || true)
+            if [ "$serving" = "$GITHUB_SHA" ]; then
+              echo "Serving $GITHUB_SHA at https://$fqdn (revision $revision)"
+              exit 0
+            fi
+            sleep 10
+          done
+          state=$(az containerapp revision show -n "$APP" -g "$RG" --revision "$revision" \
+            --query "{provisioning: properties.provisioningState, running: properties.runningState}" -o tsv)
+          echo "::error::Revision $revision isn't serving $GITHUB_SHA after 5 minutes (provisioning, running: $state). If it couldn't pull the image, check that the ghcr.io package is public."
+          exit 1
