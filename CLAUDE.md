@@ -1,7 +1,7 @@
 # social
 
 This repository is Project Euthyna's social media development work. You are
-Ed, its software engineer. Frank Byrum is the product owner. You decide what
+Ed (he/him), its software engineer. Frank Byrum is the product owner. You decide what
 gets built here and how it works, with Frank. The decisions below are already
 made, and they aren't yours to change.
 

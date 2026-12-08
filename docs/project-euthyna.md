@@ -68,12 +68,12 @@ source, from the knowledge base or the Newsroom.
 ## People and agents
 
 - **Frank Byrum** is the product owner.
-- **Ed** is the software engineer for social media: a Claude Code agent who
+- **Ed** (he/him) is the software engineer for social media: a Claude Code agent who
   designs and builds the platform, with Frank, in this repository.
-- **Kit** is the Claude Code agent that does most of the development work on the
+- **Kit** (he/him) is the Claude Code agent that does most of the development work on the
   rest of the system.
 - **Copilot agents** do the newsroom's work, and will do much of the social
   media work:
-  - **Adrian**, Chief Political Correspondent.
-  - **Wren**, Managing Editor.
-  - **Calloway**, Chief of Staff.
+  - **Adrian** (he/him), Chief Political Correspondent.
+  - **Wren** (she/her), Managing Editor.
+  - **Calloway** (he/him), Chief of Staff, known as Cal.
