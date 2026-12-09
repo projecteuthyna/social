@@ -86,7 +86,7 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
     }
 
     [Fact]
-    public async Task Without_a_token_the_caller_is_pointed_to_Entra()
+    public async Task Without_a_token_the_caller_is_pointed_to_sign_in()
     {
         var client = factory.CreateClient();
 
@@ -102,9 +102,7 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
         var root = metadata.RootElement;
         Assert.Equal("http://localhost/mcp", root.GetProperty("resource").GetString());
         Assert.Equal("Euthyna Social", root.GetProperty("resource_name").GetString());
-        Assert.Equal(
-            "https://login.microsoftonline.com/396b8025-479d-428b-9ff5-19ab1b5d7648/v2.0",
-            root.GetProperty("authorization_servers")[0].GetString());
+        Assert.Equal("http://localhost", Assert.Single(root.GetProperty("authorization_servers").EnumerateArray()).GetString());
         Assert.Equal(
             "api://636c4e39-a881-447f-aff0-4f17b887913c/access_as_user",
             root.GetProperty("scopes_supported")[0].GetString());

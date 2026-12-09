@@ -64,6 +64,7 @@ app.MapGet("/", () => new
     mcp = "/mcp",
 });
 app.MapGet("/healthz", () => new { status = "ok", version });
+app.MapMcpSignIn(app.Services.GetRequiredService<McpAccessOptions>());
 app.MapMcp("/mcp").RequireAuthorization(McpAccess.Policy);
 
 app.Run();
