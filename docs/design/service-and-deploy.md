@@ -54,3 +54,19 @@ and `az` runs with `--output none` so the app's configuration isn't printed.
 
 - `GET /healthz`: `{"status": "ok", "version": "<commit>"}`.
 - `GET /`: what the service is, and its version.
+- `/mcp`: the Euthyna Social MCP server, for the Copilot agents. See
+  [mcp-server.md](mcp-server.md).
+- `GET /.well-known/oauth-protected-resource/mcp`: the MCP server's
+  protected-resource metadata, which a 401 from `/mcp` points to.
+
+`/healthz` and `/` are open; everything else that touches Euthyna's data
+needs a token.
+
+## Reading Euthyna's data
+
+The service reads the record only through Project Euthyna's public API, never
+its databases. What it needs and the API lacks becomes a new API endpoint. Calls
+usually take well under a second, but while the API or the engine is being
+deployed they can take many seconds or time out, so the client allows 40
+seconds an attempt and retries. The tools spread their calls over a few at a
+time.
