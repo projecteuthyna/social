@@ -12,6 +12,14 @@ public sealed class McpAccessOptions
     public string RequiredRole { get; set; } = "Social.Read";
 
     /// <summary>
+    /// The public client every MCP client signs in through,
+    /// <c>euthyna-social-mcp-client</c> (see <see cref="McpSignIn"/>).
+    /// </summary>
+    public string PublicClientId { get; set; } = "";
+
+    public string Scope => $"api://{ClientId}/access_as_user";
+
+    /// <summary>
     /// The MCP endpoint's public URL. Left unset, it's the URL the client
     /// connected to, so the service answers the same under any hostname.
     /// </summary>
@@ -24,17 +32,22 @@ public static class McpAccess
 
     /// <summary>
     /// Entra ID bearer tokens for the MCP endpoint. A caller without one gets a
-    /// 401 that points to the protected-resource metadata, which names Entra as
-    /// the authorization server and the scope to ask for. A caller with one but
-    /// without the role gets a 403. No keys or shared secrets.
+    /// 401 that points to the protected-resource metadata, which names this
+    /// service as the authorization server (its sign-in endpoints stand in
+    /// front of Entra's, see <see cref="McpSignIn"/>) and the scope to ask for.
+    /// A caller with one but without the role gets a 403. No keys or shared
+    /// secrets.
     /// </summary>
     public static IServiceCollection AddMcpAccess(this IServiceCollection services, IConfiguration configuration)
     {
         var access = configuration.GetSection("Mcp").Get<McpAccessOptions>() ?? new McpAccessOptions();
-        if (string.IsNullOrWhiteSpace(access.TenantId) || string.IsNullOrWhiteSpace(access.ClientId))
+        if (string.IsNullOrWhiteSpace(access.TenantId) || string.IsNullOrWhiteSpace(access.ClientId)
+            || string.IsNullOrWhiteSpace(access.PublicClientId))
         {
-            throw new InvalidOperationException("Mcp:TenantId and Mcp:ClientId must be configured.");
+            throw new InvalidOperationException("Mcp:TenantId, Mcp:ClientId and Mcp:PublicClientId must be configured.");
         }
+        services.AddSingleton(access);
+        services.AddHttpClient(McpSignIn.EntraClient);
         var authority = $"https://login.microsoftonline.com/{access.TenantId}/v2.0";
 
         services
@@ -60,9 +73,25 @@ public static class McpAccess
                 {
                     Resource = access.Resource?.ToString(),
                     AuthorizationServers = [authority],
-                    ScopesSupported = [$"api://{access.ClientId}/access_as_user"],
+                    ScopesSupported = [access.Scope],
                     ResourceName = ServerIdentity.Title,
                     ResourceDocumentation = ServerIdentity.Website,
+                };
+                // The authorization server is this service, under whichever
+                // hostname the client reached it by.
+                o.Events.OnResourceMetadataRequest = context =>
+                {
+                    var metadata = context.ResourceMetadata
+                        ?? throw new InvalidOperationException("The resource metadata is not configured.");
+                    context.ResourceMetadata = new ProtectedResourceMetadata
+                    {
+                        Resource = metadata.Resource,
+                        AuthorizationServers = [McpSignIn.Origin(context.Request)],
+                        ScopesSupported = metadata.ScopesSupported,
+                        ResourceName = metadata.ResourceName,
+                        ResourceDocumentation = metadata.ResourceDocumentation,
+                    };
+                    return Task.CompletedTask;
                 };
             });
 

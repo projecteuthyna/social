@@ -44,10 +44,31 @@ A caller needs an Entra ID token for `euthyna-social-mcp` (scope
 carrying the app role `Social.Read`. Wren's agent identity holds it.
 
 - No token: 401, pointing to `/.well-known/oauth-protected-resource/mcp`,
-  which names Entra as the authorization server and the scope to ask for.
+  which names the service itself as the authorization server and the scope
+  to ask for.
 - A token without the role: 403.
 
 `/healthz` and `/` stay open. No keys or shared secrets.
+
+### Signing in
+
+Claude and Copilot Studio follow the MCP authorization spec: they register
+themselves with the authorization server, then sign in with the
+authorization-code flow and PKCE, sending a `resource` parameter. Entra has no
+registration endpoint, and its token endpoint refuses `resource` beside a
+scope. So the service stands in front of Entra, as the Euthyna Newsroom's
+server does (`src/Social/Mcp/McpSignIn.cs`):
+
+| Endpoint | What it does |
+|---|---|
+| `/.well-known/oauth-authorization-server` | Names the three below. |
+| `POST /register` | Hands every client the public client `euthyna-social-mcp-client`. No secret. |
+| `GET /authorize` | Redirects to Entra's, with this server's scope and the client's own callback, state and PKCE challenge. |
+| `POST /token` | Entra's, with `resource` taken out. |
+
+Entra signs every token and `/mcp` validates it as before. A callback a client
+uses has to be a redirect URI on `euthyna-social-mcp-client`, in its
+public-client platform, and in `McpSignIn.RedirectUris`.
 
 ## The URL
 
@@ -79,13 +100,12 @@ so it survives deploys.
 
 ## Connecting
 
+- **Claude** (a custom connector): the URL above, nothing else. Claude
+  discovers the sign-in endpoints and registers itself. The person
+  connecting needs the `Social.Read` role.
 - **Copilot Studio:** add an MCP server with the URL above, name
-  `Euthyna Social` and the description above, and OAuth 2.0 against Entra with
-  the scope above.
-- **Claude** (a custom connector): the URL above. Entra doesn't let clients
-  register themselves, so the connector needs the client ID of
-  `euthyna-social-mcp-client` (`0b188d53-6c89-4e94-b073-9e15b72156de`), with
-  Claude's callback registered on that app, and the person connecting needs
-  the `Social.Read` role.
+  `Euthyna Social` and the description above, and OAuth 2.0 with dynamic
+  discovery. If Copilot Studio gives the connection its own callback URL,
+  add it to `euthyna-social-mcp-client` and `McpSignIn.RedirectUris`.
 
 Neither has been tried yet. What we learn connecting goes here.
