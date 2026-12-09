@@ -1,0 +1,176 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using Social.Record;
+using Xunit;
+
+namespace Social.Tests;
+
+/// <summary>
+/// The MCP endpoint as a client sees it. Entra's tokens are stood in for by a
+/// test scheme that takes the caller's roles from a header.
+/// </summary>
+public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassFixture<McpEndpointTests.Factory>
+{
+    public sealed class Factory : WebApplicationFactory<Program>
+    {
+        public FakeRecordApi Api { get; } = new();
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseSetting("VERSION", "test-sha");
+            builder.ConfigureTestServices(services =>
+            {
+                services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, HeaderRoles>(HeaderRoles.Name, null);
+                services.Configure<AuthenticationOptions>(o => o.DefaultScheme = HeaderRoles.Name);
+                services.AddSingleton<IRecordApi>(Api);
+                services.AddSingleton<TimeProvider>(new FixedTime(new DateTimeOffset(2026, 12, 9, 17, 0, 0, TimeSpan.Zero)));
+            });
+        }
+    }
+
+    /// <summary>Authenticates a request that carries X-Test-Roles, with those roles.</summary>
+    private sealed class HeaderRoles(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        public const string Name = "Test";
+
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            if (!Request.Headers.TryGetValue("X-Test-Roles", out var roles))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+            var identity = new ClaimsIdentity(
+                roles.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries).Select(r => new Claim("roles", r)),
+                Name, "name", "roles");
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Name)));
+        }
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static readonly string ListTools = """{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}""";
+
+    private HttpRequestMessage Post(string body, string? roles)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/mcp") { Content = new StringContent(body) };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        if (roles is not null)
+        {
+            request.Headers.Add("X-Test-Roles", roles);
+        }
+        return request;
+    }
+
+    private async Task<McpClient> Connect(string roles)
+    {
+        var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Add("X-Test-Roles", roles);
+        var transport = new HttpClientTransport(
+            new HttpClientTransportOptions { Endpoint = new Uri(http.BaseAddress!, "/mcp") }, http, ownsHttpClient: true);
+        return await McpClient.CreateAsync(transport, cancellationToken: Ct);
+    }
+
+    [Fact]
+    public async Task Without_a_token_the_caller_is_pointed_to_Entra()
+    {
+        var client = factory.CreateClient();
+
+        var response = await client.SendAsync(Post(ListTools, roles: null), Ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var challenge = Assert.Single(response.Headers.WwwAuthenticate);
+        Assert.Equal("Bearer", challenge.Scheme);
+        Assert.Contains("resource_metadata=\"http://localhost/.well-known/oauth-protected-resource/mcp\"", challenge.Parameter);
+
+        using var metadata = JsonDocument.Parse(
+            await client.GetStringAsync("/.well-known/oauth-protected-resource/mcp", Ct));
+        var root = metadata.RootElement;
+        Assert.Equal("https://social.whitewave-c5d00cd8.westus2.azurecontainerapps.io/mcp", root.GetProperty("resource").GetString());
+        Assert.Equal(
+            "https://login.microsoftonline.com/396b8025-479d-428b-9ff5-19ab1b5d7648/v2.0",
+            root.GetProperty("authorization_servers")[0].GetString());
+        Assert.Equal(
+            "api://636c4e39-a881-447f-aff0-4f17b887913c/access_as_user",
+            root.GetProperty("scopes_supported")[0].GetString());
+    }
+
+    [Fact]
+    public async Task A_caller_without_the_role_is_refused()
+    {
+        var response = await factory.CreateClient().SendAsync(Post(ListTools, roles: "Something.Else"), Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Health_and_root_stay_open()
+    {
+        var client = factory.CreateClient();
+
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/healthz", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/", Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Lists_bills_that_moved_as_a_read_only_tool()
+    {
+        await using var client = await Connect("Social.Read");
+
+        var tool = Assert.Single(await client.ListToolsAsync(cancellationToken: Ct));
+
+        Assert.Equal("bills_that_moved", tool.Name);
+        Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint);
+        var properties = tool.JsonSchema.GetProperty("properties");
+        Assert.Equal(
+            ["days", "limit", "with_text_only"],
+            properties.EnumerateObject().Select(p => p.Name).Order());
+        Assert.False(tool.JsonSchema.TryGetProperty("required", out var required) && required.GetArrayLength() > 0);
+        Assert.NotNull(tool.ProtocolTool.OutputSchema);
+    }
+
+    [Fact]
+    public async Task Returns_the_bills_as_structured_content()
+    {
+        factory.Api.AddBill("hr-119-9001", "on_floor_origin", new DateOnly(2026, 12, 8), "Placed on the Union Calendar.");
+        await using var client = await Connect("Social.Read");
+
+        var result = await client.CallToolAsync("bills_that_moved", new Dictionary<string, object?> { ["days"] = 3 }, cancellationToken: Ct);
+
+        Assert.NotEqual(true, result.IsError);
+        var content = result.StructuredContent!.Value;
+        Assert.Equal("2026-12-07", content.GetProperty("window").GetProperty("from").GetString());
+        Assert.False(content.GetProperty("truncated").GetBoolean());
+        var bill = content.GetProperty("bills")[0];
+        Assert.Equal("us", bill.GetProperty("bill").GetProperty("jurisdiction").GetString());
+        Assert.Equal("hr-119-9001", bill.GetProperty("bill").GetProperty("ref").GetString());
+        Assert.Equal("On the floor", bill.GetProperty("stage").GetProperty("label").GetString());
+        Assert.False(bill.GetProperty("stageMayBeBehind").GetBoolean());
+        Assert.True(bill.GetProperty("text").GetProperty("inRecord").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Says_what_was_wrong_with_the_arguments()
+    {
+        await using var client = await Connect("Social.Read");
+
+        var result = await client.CallToolAsync("bills_that_moved", new Dictionary<string, object?> { ["days"] = 90 }, cancellationToken: Ct);
+
+        Assert.True(result.IsError);
+        Assert.EndsWith("days must be from 1 to 31.", Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text);
+    }
+}
