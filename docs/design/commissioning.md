@@ -138,20 +138,10 @@ The legislation list is read one stage at a time, closest to law first, each
 paged until its latest action falls before the window, and no further once the
 list is full. Most bills are introduced and referred and go no further: that
 stage holds over a hundred bills a day, and is read only when the stages above
-it don't fill the list. A call takes 5 to 15 seconds.
+it don't fill the list. A call takes a few seconds: about 4 for 100 bills.
 
 ## Access
 
-The MCP server is at `/mcp` on the `social` Container App, over streamable
-HTTP. A caller needs an Entra ID token for `euthyna-social-mcp` (scope
-`access_as_user`, or an app token) carrying the app role `Social.Read`. Wren's
-agent identity holds it. Without a token, `/mcp` answers 401 and points to its
-protected-resource metadata, which names Entra as the authorization server;
-with a token but not the role, 403. No keys or shared secrets.
-
-## Later
-
-Not in this version, and easy to add when they're wanted: social media
-attention, page views, scheduled committee meetings as an open door within a
-stage, a coverage summary for balance, nominations, and the state
-legislatures.
+Through the MCP server's own access rules: an Entra ID token with the
+`Social.Read` role, which Wren's agent identity holds. See
+[mcp-server.md](mcp-server.md#access).

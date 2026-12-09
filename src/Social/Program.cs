@@ -28,7 +28,11 @@ builder.Services.AddTransient<BillsThatMoved>();
 // The MCP server: stateless, so any request can go to any replica.
 builder.Services.AddMcpAccess(builder.Configuration);
 builder.Services
-    .AddMcpServer(o => o.ServerInfo = new() { Name = "euthyna-social", Title = "Project Euthyna social", Version = version })
+    .AddMcpServer(o =>
+    {
+        o.ServerInfo = ServerIdentity.Implementation(version);
+        o.ServerInstructions = ServerIdentity.Instructions;
+    })
     .WithHttpTransport(o => o.Stateless = true)
     .WithTools<CommissioningTools>();
 

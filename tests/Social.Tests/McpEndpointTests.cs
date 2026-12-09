@@ -100,13 +100,47 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
         using var metadata = JsonDocument.Parse(
             await client.GetStringAsync("/.well-known/oauth-protected-resource/mcp", Ct));
         var root = metadata.RootElement;
-        Assert.Equal("https://social.whitewave-c5d00cd8.westus2.azurecontainerapps.io/mcp", root.GetProperty("resource").GetString());
+        Assert.Equal("http://localhost/mcp", root.GetProperty("resource").GetString());
+        Assert.Equal("Euthyna Social", root.GetProperty("resource_name").GetString());
         Assert.Equal(
             "https://login.microsoftonline.com/396b8025-479d-428b-9ff5-19ab1b5d7648/v2.0",
             root.GetProperty("authorization_servers")[0].GetString());
         Assert.Equal(
             "api://636c4e39-a881-447f-aff0-4f17b887913c/access_as_user",
             root.GetProperty("scopes_supported")[0].GetString());
+    }
+
+    [Fact]
+    public async Task Introduces_itself_as_Euthyna_Social()
+    {
+        await using var client = await Connect("Social.Read");
+
+        var info = client.ServerInfo;
+        Assert.NotNull(info);
+        Assert.Equal("euthyna-social", info.Name);
+        Assert.Equal("Euthyna Social", info.Title);
+        Assert.Equal("test-sha", info.Version);
+        Assert.Equal("https://projecteuthyna.com/", info.WebsiteUrl);
+        Assert.Contains("create_work_item", client.ServerInstructions);
+    }
+
+    [Fact]
+    public async Task Clients_on_the_older_handshake_get_the_same_introduction()
+    {
+        var response = await factory.CreateClient().SendAsync(Post("""
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",
+             "capabilities":{},"clientInfo":{"name":"some-client","version":"1"}}}
+            """, roles: "Social.Read"), Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+        var json = body.TrimStart().StartsWith('{')
+            ? body
+            : body.Split('\n').Single(line => line.StartsWith("data:"))["data:".Length..];
+        using var message = JsonDocument.Parse(json);
+        var result = message.RootElement.GetProperty("result");
+        Assert.Equal("Euthyna Social", result.GetProperty("serverInfo").GetProperty("title").GetString());
+        Assert.Contains("create_work_item", result.GetProperty("instructions").GetString());
     }
 
     [Fact]

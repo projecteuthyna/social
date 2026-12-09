@@ -11,7 +11,10 @@ public sealed class McpAccessOptions
     public string ClientId { get; set; } = "";
     public string RequiredRole { get; set; } = "Social.Read";
 
-    /// <summary>The MCP endpoint's public URL, which clients ask Entra for a token to.</summary>
+    /// <summary>
+    /// The MCP endpoint's public URL. Left unset, it's the URL the client
+    /// connected to, so the service answers the same under any hostname.
+    /// </summary>
     public Uri? Resource { get; set; }
 }
 
@@ -58,7 +61,8 @@ public static class McpAccess
                     Resource = access.Resource?.ToString(),
                     AuthorizationServers = [authority],
                     ScopesSupported = [$"api://{access.ClientId}/access_as_user"],
-                    ResourceName = "Project Euthyna social",
+                    ResourceName = ServerIdentity.Title,
+                    ResourceDocumentation = ServerIdentity.Website,
                 };
             });
 
