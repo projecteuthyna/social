@@ -1,13 +1,17 @@
+using Azure.Core;
+using Azure.Identity;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using Social.Commissioning;
+using Social.Images;
 using Social.Mcp;
 using Social.Record;
 
 var builder = WebApplication.CreateBuilder(args);
 var version = builder.Configuration["VERSION"] ?? "dev";
 
-// The record, read only through Project Euthyna's public API. It can be slow,
+// The record, read through Project Euthyna's public API. It can be slow,
 // so attempts get time and a retry before the tool gives up.
 builder.Services.Configure<RecordOptions>(builder.Configuration.GetSection("Record"));
 builder.Services.AddSingleton(TimeProvider.System);
@@ -25,6 +29,44 @@ builder.Services
     });
 builder.Services.AddTransient<BillsThatMoved>();
 
+// Images and a story's card, through the site API's service endpoints. The
+// service signs in to them as its managed identity. Every call is safe to
+// repeat, so a retry draws nothing twice; a cap on drawing (429) is an answer
+// and is not retried.
+builder.Services.Configure<ImagesOptions>(builder.Configuration.GetSection("Images"));
+builder.Services.AddSingleton<TokenCredential>(_ =>
+    builder.Configuration["AZURE_CLIENT_ID"] is { Length: > 0 } clientId
+        ? new ManagedIdentityCredential(ManagedIdentityId.FromUserAssignedClientId(clientId))
+        : new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned));
+builder.Services.AddTransient(services => new ApiTokenHandler(
+    services.GetRequiredService<TokenCredential>(),
+    services.GetRequiredService<IOptions<ImagesOptions>>().Value.Scope));
+builder.Services
+    .AddHttpClient<IShareImagesApi, ShareImagesApi>((services, http) =>
+    {
+        http.BaseAddress = services.GetRequiredService<IOptions<ImagesOptions>>().Value.ApiBaseUrl;
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"euthyna-social/{version}");
+    })
+    .AddHttpMessageHandler<ApiTokenHandler>()
+    .AddStandardResilienceHandler(o =>
+    {
+        o.AttemptTimeout.Timeout = TimeSpan.FromSeconds(40);
+        o.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(100);
+        o.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(90);
+        o.Retry.ShouldHandle = args => ValueTask.FromResult(
+            args.Outcome.Result?.StatusCode != System.Net.HttpStatusCode.TooManyRequests
+            && HttpClientResiliencePredicates.IsTransient(args.Outcome));
+        o.CircuitBreaker.ShouldHandle = args => ValueTask.FromResult(
+            args.Outcome.Result?.StatusCode != System.Net.HttpStatusCode.TooManyRequests
+            && HttpClientResiliencePredicates.IsTransient(args.Outcome));
+    });
+builder.Services.AddHttpClient(ImageGuidance.HttpClient, (services, http) =>
+{
+    http.BaseAddress = services.GetRequiredService<IOptions<ImagesOptions>>().Value.ApiBaseUrl;
+    http.DefaultRequestHeaders.UserAgent.ParseAdd($"euthyna-social/{version}");
+});
+builder.Services.AddSingleton<ImageGuidance>();
+
 // The MCP server: stateless, so any request can go to any replica.
 builder.Services.AddMcpAccess(builder.Configuration);
 builder.Services
@@ -34,7 +76,13 @@ builder.Services
         o.ServerInstructions = ServerIdentity.Instructions;
     })
     .WithHttpTransport(o => o.Stateless = true)
-    .WithTools<CommissioningTools>();
+    .AddAuthorizationFilters()
+    .WithTools<CommissioningTools>()
+    .WithTools<ImageTools>()
+    // The image tools' arguments are described by the API's own guidance.
+    .WithRequestFilters(filters => filters.AddListToolsFilter(next => async (context, cancellationToken) =>
+        await context.Services!.GetRequiredService<ImageGuidance>()
+            .DescribeAsync(await next(context, cancellationToken), cancellationToken)));
 
 // Container Apps ends TLS at its ingress; the resource metadata URL a 401
 // points to has to be the public https one.

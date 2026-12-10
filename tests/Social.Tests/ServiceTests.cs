@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Social.Tests;
@@ -52,5 +53,16 @@ public sealed class ServiceTests(ServiceTests.Factory factory) : IClassFixture<S
         var response = await client.PostAsync("/healthz", null, Ct);
 
         Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+    }
+
+    [Fact]
+    public void The_image_client_is_put_together_from_configuration()
+    {
+        using var scope = factory.Services.CreateScope();
+
+        Assert.IsType<Social.Images.ShareImagesApi>(scope.ServiceProvider.GetRequiredService<Social.Images.IShareImagesApi>());
+        Assert.Equal(
+            "api://3603601c-b425-4f0a-bfd6-19226a85e0ec/.default",
+            scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<Social.Images.ImagesOptions>>().Value.Scope);
     }
 }

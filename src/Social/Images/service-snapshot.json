@@ -1,0 +1,797 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "Project Euthyna service API",
+    "description": "The endpoints Project Euthyna's own services call with an app-only Entra token carrying an app role: share images, and a story's share card. Each field's description says what the field is for and how to write it. Refusals are RFC 9457 problem details with a stable 'code'. Generated from the deployed API, so it changes when the API does.",
+    "version": "1"
+  },
+  "servers": [
+    {
+      "url": "https://projecteuthyna.com"
+    }
+  ],
+  "paths": {
+    "/api/share/images/{id}": {
+      "put": {
+        "tags": [
+          "ShareImages"
+        ],
+        "summary": "Makes an image under an id the caller chooses. The same id\n    with the same body again returns the image already made.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "about": {
+                    "type": "object",
+                    "properties": {
+                      "jurisdiction": {
+                        "type": "string",
+                        "description": "\"us\" for Congress, or a state's code as the record's routes use it (\"nv\", \"wa\")."
+                      },
+                      "bill": {
+                        "type": [
+                          "null",
+                          "string"
+                        ],
+                        "description": "The bill's id in the record, such as \"hr-119-7954\". One of bill or vote."
+                      },
+                      "vote": {
+                        "type": [
+                          "null",
+                          "string"
+                        ],
+                        "description": "The roll call's id in the record, such as \"senate-119-2-292\". One of bill or vote."
+                      }
+                    }
+                  },
+                  "headline": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "Stops the scroll. The one thing about this bill a stranger would repeat; not a summary of it. At its best it is two to five words, set large, with the deck saying what it means. A full sentence is right only when there is no deck. A line break in it is kept."
+                  },
+                  "deck": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "Says what the bill does, plainly, so that the headline makes sense. Someone who reads only the headline and the deck knows the story. One sentence, with the number or the name that makes it concrete. Set in the brand's green under the headline. Optional: a picture that shows what the bill is about can take its place, or let it be cut to a few words. Null removes it."
+                  },
+                  "note": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "Fine print for the reader who stops: where the bill stands, who is behind it, one more fact. Nothing the image depends on, because at the size of a feed it is too small to read. One or two short sentences. Optional: leave it out when there is nothing to add. Null removes it."
+                  },
+                  "picture": {
+                    "type": "object",
+                    "properties": {
+                      "subject": {
+                        "type": "string",
+                        "description": "What to draw, in a sentence: the thing, and at most where it is. Never how: the newsprint look is the site's and is added to every subject. Not a metaphor, and no person who could be taken for a real one. Words may appear where they belong to the thing drawn (a road sign, a label on a crate); the image's own words stay in type. Each new subject is one drawing, and drawings are capped by the day and by the image."
+                      }
+                    }
+                  },
+                  "alt": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "What the image says, for someone who cannot see it: the headline and the deck in a sentence, and the picture's subject if there is one."
+                  },
+                  "shape": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "The image's proportions. Only \"link-card\" (1200 by 630) for now, and the default."
+                  }
+                },
+                "description": "An image made to be posted: a headline, optionally a deck and a note under it, and optionally a picture. The caller supplies words and a subject and never a size, a position or a style: the site sets the type, breaks the lines and draws the picture in the house look. Words that do not fit are refused, saying by how much."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareImageDto"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "ShareImages"
+        ],
+        "summary": "Changes the fields given and no others. `\"picture\": null`\n    removes the picture; a new subject draws a new one.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "about": {
+                    "type": "object",
+                    "properties": {
+                      "jurisdiction": {
+                        "type": "string",
+                        "description": "\"us\" for Congress, or a state's code as the record's routes use it (\"nv\", \"wa\")."
+                      },
+                      "bill": {
+                        "type": [
+                          "null",
+                          "string"
+                        ],
+                        "description": "The bill's id in the record, such as \"hr-119-7954\". One of bill or vote."
+                      },
+                      "vote": {
+                        "type": [
+                          "null",
+                          "string"
+                        ],
+                        "description": "The roll call's id in the record, such as \"senate-119-2-292\". One of bill or vote."
+                      }
+                    }
+                  },
+                  "headline": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "Stops the scroll. The one thing about this bill a stranger would repeat; not a summary of it. At its best it is two to five words, set large, with the deck saying what it means. A full sentence is right only when there is no deck. A line break in it is kept."
+                  },
+                  "deck": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "Says what the bill does, plainly, so that the headline makes sense. Someone who reads only the headline and the deck knows the story. One sentence, with the number or the name that makes it concrete. Set in the brand's green under the headline. Optional: a picture that shows what the bill is about can take its place, or let it be cut to a few words. Null removes it."
+                  },
+                  "note": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "Fine print for the reader who stops: where the bill stands, who is behind it, one more fact. Nothing the image depends on, because at the size of a feed it is too small to read. One or two short sentences. Optional: leave it out when there is nothing to add. Null removes it."
+                  },
+                  "picture": {
+                    "type": "object",
+                    "properties": {
+                      "subject": {
+                        "type": "string",
+                        "description": "What to draw, in a sentence: the thing, and at most where it is. Never how: the newsprint look is the site's and is added to every subject. Not a metaphor, and no person who could be taken for a real one. Words may appear where they belong to the thing drawn (a road sign, a label on a crate); the image's own words stay in type. Each new subject is one drawing, and drawings are capped by the day and by the image."
+                      }
+                    }
+                  },
+                  "alt": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "What the image says, for someone who cannot see it: the headline and the deck in a sentence, and the picture's subject if there is one."
+                  },
+                  "shape": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "The image's proportions. Only \"link-card\" (1200 by 630) for now, and the default."
+                  }
+                },
+                "description": "An image made to be posted: a headline, optionally a deck and a note under it, and optionally a picture. The caller supplies words and a subject and never a size, a position or a style: the site sets the type, breaks the lines and draws the picture in the house look. Words that do not fit are refused, saying by how much."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareImageDto"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "ShareImages"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareImageDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/share/images/{id}/redraw": {
+      "post": {
+        "tags": [
+          "ShareImages"
+        ],
+        "summary": "Draws the image's subject again. The body names the picture\n    being replaced: `{ \"replaces\": \"9a1b2c3d4e5f\" }`, or null.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "replaces": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "description": "The id of the picture this redraw replaces, as the image last gave it, or null when the image has none. If the image has moved on from that picture the call is taken as a repeat and draws nothing."
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareImageDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/share/images/{id}/versions/{version}": {
+      "get": {
+        "tags": [
+          "ShareImages"
+        ],
+        "summary": "One version's fields, for the web app to draw. Open, because\n    the web app holds no token; found only by an image's id and its current\n    version, neither of which can be guessed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareImageVersionDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/stories/{slug}/card": {
+      "put": {
+        "tags": [
+          "ShareImages"
+        ],
+        "summary": "Sets a story's card to an image at a version. The story need\n    not be published yet.",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "description": "The image's id.",
+                    "format": "uuid"
+                  },
+                  "version": {
+                    "type": "string",
+                    "description": "The version looked at and approved. A version revised since is refused."
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoryCardSetDto"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "ShareImages"
+        ],
+        "summary": "A story's card as it stands, and whether its page carries it.",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoryCardDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "JsonElement": { },
+      "ShareImageAboutDto": {
+        "required": [
+          "jurisdiction",
+          "bill",
+          "vote"
+        ],
+        "type": "object",
+        "properties": {
+          "jurisdiction": {
+            "type": "string"
+          },
+          "bill": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "vote": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ShareImageDto": {
+        "required": [
+          "image",
+          "status",
+          "version",
+          "shape",
+          "about",
+          "eyebrow",
+          "headline",
+          "deck",
+          "note",
+          "alt",
+          "picture",
+          "previewUrl",
+          "stored",
+          "warnings",
+          "cardOf",
+          "failure"
+        ],
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "shape": {
+            "type": "string"
+          },
+          "about": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ShareImageAboutDto"
+              }
+            ]
+          },
+          "eyebrow": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "headline": {
+            "type": "string"
+          },
+          "deck": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "note": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "alt": {
+            "type": "string"
+          },
+          "picture": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ShareImagePictureDto"
+              }
+            ]
+          },
+          "previewUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "stored": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ShareImageStoredDto"
+              }
+            ]
+          },
+          "warnings": {
+            "$ref": "#/components/schemas/JsonElement"
+          },
+          "cardOf": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failure": {
+            "type": [
+              "null",
+              "object"
+            ]
+          }
+        },
+        "description": "An image as it stands. `Version`, `PreviewUrl` and\n    `Stored` are present only when it is ready; `Failure` only when\n    it has failed, in the shape of an error without its status."
+      },
+      "ShareImagePictureDto": {
+        "required": [
+          "id",
+          "subject",
+          "url"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "subject": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ShareImageStoredDto": {
+        "required": [
+          "url",
+          "sha256",
+          "width",
+          "height",
+          "bytes"
+        ],
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "width": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "height": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "bytes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "ShareImageVersionDto": {
+        "required": [
+          "shape",
+          "eyebrow",
+          "headline",
+          "deck",
+          "note",
+          "pictureUrl",
+          "storedUrl"
+        ],
+        "type": "object",
+        "properties": {
+          "shape": {
+            "type": "string"
+          },
+          "eyebrow": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "headline": {
+            "type": "string"
+          },
+          "deck": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "note": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pictureUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storedUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "description": "The fields of one version, for the web app to draw it from, and\n    the stored file once there is one. Read by id and version, both\n    unguessable; answers only for the image's current version."
+      },
+      "StoryCardDto": {
+        "required": [
+          "published",
+          "shareImage",
+          "image",
+          "version",
+          "carried",
+          "notCarriedBecause"
+        ],
+        "type": "object",
+        "properties": {
+          "published": {
+            "type": "boolean"
+          },
+          "shareImage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StoryCardImageDto"
+              }
+            ]
+          },
+          "image": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "version": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "carried": {
+            "type": "boolean"
+          },
+          "notCarriedBecause": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "description": "A story's card as it stands: what is set, and whether the story's\n    page is carrying it. `NotCarriedBecause` is `not_published` or\n    `about_not_cited`."
+      },
+      "StoryCardImageDto": {
+        "required": [
+          "url",
+          "width",
+          "height",
+          "alt"
+        ],
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "width": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "height": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "alt": {
+            "type": "string"
+          }
+        }
+      },
+      "StoryCardSetDto": {
+        "required": [
+          "published",
+          "shareImage"
+        ],
+        "type": "object",
+        "properties": {
+          "published": {
+            "type": "boolean"
+          },
+          "shareImage": {
+            "$ref": "#/components/schemas/StoryCardImageDto"
+          }
+        },
+        "description": "The answer to setting a story's card."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "ShareImages"
+    }
+  ]
+}

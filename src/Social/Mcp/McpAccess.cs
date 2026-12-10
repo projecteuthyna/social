@@ -4,12 +4,26 @@ using ModelContextProtocol.Authentication;
 
 namespace Social.Mcp;
 
+/// <summary>
+/// The app roles on the server's Entra app. Connecting takes any one of them,
+/// and each tool asks for its own.
+/// </summary>
+public static class McpRoles
+{
+    /// <summary>The tools that read the record.</summary>
+    public const string Read = "Social.Read";
+
+    /// <summary>The tools that make images and set a story's card.</summary>
+    public const string ImagesWrite = "Social.Images.Write";
+
+    public static readonly string[] All = [Read, ImagesWrite];
+}
+
 /// <summary>Who may call the MCP server: holders of an app role on its Entra app.</summary>
 public sealed class McpAccessOptions
 {
     public string TenantId { get; set; } = "";
     public string ClientId { get; set; } = "";
-    public string RequiredRole { get; set; } = "Social.Read";
 
     /// <summary>
     /// The public client every MCP client signs in through,
@@ -35,7 +49,8 @@ public static class McpAccess
     /// 401 that points to the protected-resource metadata, which names this
     /// service as the authorization server (its sign-in endpoints stand in
     /// front of Entra's, see <see cref="McpSignIn"/>) and the scope to ask for.
-    /// A caller with one but without the role gets a 403. No keys or shared
+    /// A caller with one but without any of the roles gets a 403; with one,
+    /// they see and can call the tools their roles cover. No keys or shared
     /// secrets.
     /// </summary>
     public static IServiceCollection AddMcpAccess(this IServiceCollection services, IConfiguration configuration)
@@ -96,7 +111,7 @@ public static class McpAccess
             });
 
         services.AddAuthorizationBuilder()
-            .AddPolicy(Policy, p => p.RequireAuthenticatedUser().RequireRole(access.RequiredRole));
+            .AddPolicy(Policy, p => p.RequireAuthenticatedUser().RequireRole(McpRoles.All));
         return services;
     }
 }

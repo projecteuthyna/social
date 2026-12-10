@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using Social.Images;
 using Social.Record;
 using Xunit;
 
@@ -26,6 +27,7 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
     public sealed class Factory : WebApplicationFactory<Program>
     {
         public FakeRecordApi Api { get; } = new();
+        public FakeShareImagesApi Images { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -35,9 +37,20 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
                 services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, HeaderRoles>(HeaderRoles.Name, null);
                 services.Configure<AuthenticationOptions>(o => o.DefaultScheme = HeaderRoles.Name);
                 services.AddSingleton<IRecordApi>(Api);
+                services.AddSingleton<IShareImagesApi>(Images);
+                services.Configure<ImagesOptions>(o => o.PollInterval = TimeSpan.Zero);
+                // The API's guidance document isn't there, so the build's copy describes the image tools.
+                services.AddHttpClient(ImageGuidance.HttpClient)
+                    .ConfigurePrimaryHttpMessageHandler(() => new NotThere());
                 services.AddSingleton<TimeProvider>(new FixedTime(new DateTimeOffset(2026, 12, 9, 17, 0, 0, TimeSpan.Zero)));
             });
         }
+    }
+
+    private sealed class NotThere : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
     }
 
     /// <summary>Authenticates a request that carries X-Test-Roles, with those roles.</summary>
@@ -142,7 +155,7 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
     }
 
     [Fact]
-    public async Task A_caller_without_the_role_is_refused()
+    public async Task A_caller_without_a_role_is_refused()
     {
         var response = await factory.CreateClient().SendAsync(Post(ListTools, roles: "Something.Else"), Ct);
 

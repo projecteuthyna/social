@@ -65,7 +65,7 @@ public sealed class BillsThatMoved(IRecordApi api, IOptions<RecordOptions> optio
         // records of bills with roll calls are fetched together, a few at a time.
         // Whatever is still running when the list is full is abandoned.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var search = new Search(api, from, to, stop.Token);
+        var search = new Search(api, from, stop.Token);
         try
         {
             // A day with votes is a calendar day, so the last `days` days with
@@ -356,13 +356,12 @@ public sealed class BillsThatMoved(IRecordApi api, IOptions<RecordOptions> optio
     }
 
     /// <summary>One call to the tool: its window, and the API calls it has in flight.</summary>
-    private sealed class Search(IRecordApi api, DateOnly from, DateOnly to, CancellationToken cancellationToken)
+    private sealed class Search(IRecordApi api, DateOnly from, CancellationToken cancellationToken)
     {
         private readonly SemaphoreSlim slots = new(Concurrency);
 
         public IRecordApi Api { get; } = api;
         public DateOnly From { get; } = from;
-        public DateOnly To { get; } = to;
         public Dictionary<string, string> StageLabels { get; } = new(StringComparer.Ordinal);
 
         public async Task<T> Call<T>(Func<CancellationToken, Task<T>> call)
