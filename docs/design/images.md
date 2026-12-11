@@ -52,7 +52,8 @@ story publishes.
   turn an illustrated image into a text one.
 - **Removing is said out loud.** The API removes a field given as `null`.
   Agents send `null` and `""` for arguments they mean to leave alone, so the
-  tool treats both as "not given" and takes removals only in `remove`.
+  tool treats both as "not given" and takes removals only in `remove`, whose
+  schema allows just those three parts.
 - **Redrawing is its own tool and names the picture it replaces.** No other
   call can draw by being repeated, and a repeated redraw draws nothing: the
   tool says so and names the current picture.

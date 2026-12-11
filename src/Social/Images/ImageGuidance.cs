@@ -72,6 +72,7 @@ public sealed class ImageGuidance(IHttpClientFactory clients, TimeProvider time,
             var text = guidance.GetValue<string>().Replace(" Null removes it.", "");
             property["description"] = property["description"] is JsonValue own ? $"{text} {own.GetValue<string>()}" : text;
         }
+        Tidy(schema);
         return new Tool
         {
             Name = tool.Name,
@@ -83,6 +84,33 @@ public sealed class ImageGuidance(IHttpClientFactory clients, TimeProvider time,
             Icons = tool.Icons,
             Meta = tool.Meta,
         };
+    }
+
+    /// <summary>
+    /// A property its object requires isn't one that can be null. The schema
+    /// the server generates says it can, for a required property of an
+    /// argument that is itself an object.
+    /// </summary>
+    private static void Tidy(JsonNode schema)
+    {
+        if (schema["properties"] is not JsonObject properties)
+        {
+            return;
+        }
+        var required = schema["required"] is JsonArray names ? names.Select(n => n?.GetValue<string>()).ToHashSet() : [];
+        foreach (var (name, property) in properties)
+        {
+            if (property is null)
+            {
+                continue;
+            }
+            if (required.Contains(name) && property["type"] is JsonArray types
+                && types.Select(t => t?.GetValue<string>()).Where(t => t != "null").ToList() is [var only])
+            {
+                property["type"] = only;
+            }
+            Tidy(property);
+        }
     }
 
     private static JsonNode? Find(JsonNode schema, string[] path) =>

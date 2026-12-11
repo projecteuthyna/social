@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol;
@@ -18,8 +19,6 @@ namespace Social.Images;
 [Authorize(Roles = McpRoles.ImagesWrite)]
 public sealed class ImageTools(IShareImagesApi api, IOptions<ImagesOptions> options, TimeProvider time)
 {
-    private static readonly string[] Removable = ["deck", "note", "picture"];
-
     [McpServerTool(
         Name = "make_image", Title = "Make an image",
         ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false, UseStructuredContent = true)]
@@ -69,7 +68,7 @@ public sealed class ImageTools(IShareImagesApi api, IOptions<ImagesOptions> opti
         [Description("Leave out to keep the picture. A different subject draws a new picture.")] string? picture = null,
         [Description("Leave out to keep what the image is about.")] ImageAbout? about = null,
         [Description("Leave out to keep the shape.")] string? shape = null,
-        [Description("Parts to take away: any of \"deck\", \"note\", \"picture\".")] string[]? remove = null,
+        [Description("Parts to take away.")] ImagePart[]? remove = null,
         CancellationToken cancellationToken = default) =>
         Call(async () =>
         {
@@ -97,12 +96,8 @@ public sealed class ImageTools(IShareImagesApi api, IOptions<ImagesOptions> opti
                     ["jurisdiction"] = about.Jurisdiction, ["bill"] = about.Bill, ["vote"] = about.Vote,
                 };
             }
-            foreach (var part in remove ?? [])
+            foreach (var part in (remove ?? []).Select(r => r.ToString().ToLowerInvariant()))
             {
-                if (!Removable.Contains(part))
-                {
-                    throw new McpException($"remove takes \"deck\", \"note\" or \"picture\", not \"{part}\".");
-                }
                 if (changes.ContainsKey(part))
                 {
                     throw new McpException($"{part} is both given and in remove. Which is it?");
@@ -251,6 +246,15 @@ public sealed class ImageTools(IShareImagesApi api, IOptions<ImagesOptions> opti
                 "The site's API didn't answer. Nothing is drawn twice by asking again, so try again in a minute.");
         }
     }
+}
+
+/// <summary>The parts of an image that can be taken away.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ImagePart>))]
+public enum ImagePart
+{
+    [JsonStringEnumMemberName("deck")] Deck,
+    [JsonStringEnumMemberName("note")] Note,
+    [JsonStringEnumMemberName("picture")] Picture,
 }
 
 /// <summary>An image, and what to do next with it.</summary>

@@ -116,4 +116,6 @@ so it survives deploys.
   discovery. If Copilot Studio gives the connection its own callback URL,
   add it to `euthyna-social-mcp-client` and `McpSignIn.RedirectUris`.
 
-Neither has been tried yet. What we learn connecting goes here.
+Claude connects this way and has used every tool (2026-12-11). Copilot Studio
+has used `bills_that_moved`; the image tools haven't been tried from it yet.
+What we learn connecting goes here.
