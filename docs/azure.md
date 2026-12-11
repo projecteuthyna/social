@@ -20,6 +20,10 @@ in resource group `rg-euthyna-social`, in `westus2`.
 - A Postgres role, `mi-social`, with USAGE and CREATE on the `public` schema
   of `social`.
 
+- The app role `ShareImages.Write` (role ID
+  `85bac7f5-418d-438b-97a2-95dc1fe9a201`) on the site API's app registration,
+  `3603601c-b425-4f0a-bfd6-19226a85e0ec`, for the image endpoints.
+
 **`mi-social-deploy`:**
 - Container Apps Contributor on the resource group.
 - Managed Identity Operator on `mi-social`.
@@ -30,7 +34,7 @@ in resource group `rg-euthyna-social`, in `westus2`.
 
 | App registration | Client ID |
 |---|---|
-| `euthyna-social-mcp`, the resource for an MCP server. Scope `access_as_user`; app role `Social.Read`, which a principal must hold to get a token | `636c4e39-a881-447f-aff0-4f17b887913c` |
+| `euthyna-social-mcp`, the resource for an MCP server. Scope `access_as_user`; app roles `Social.Read` and `Social.Images.Write` (role ID `8d248902-2a7a-471e-ac14-0e80ed314a07`), one of which a principal must hold to get a token. The account the Copilot agents sign in with holds both. | `636c4e39-a881-447f-aff0-4f17b887913c` |
 | `euthyna-social-mcp-client`, a public client for MCP clients | `0b188d53-6c89-4e94-b073-9e15b72156de` |
 
 Tenant: `396b8025-479d-428b-9ff5-19ab1b5d7648`.
