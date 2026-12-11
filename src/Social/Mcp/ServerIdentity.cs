@@ -9,7 +9,7 @@ public static class ServerIdentity
     public const string Title = "Euthyna Social";
     public const string Description =
         "Project Euthyna's social media platform: the bills to commission stories from, " +
-        "and the images that go out with a story or a post.";
+        "the images that go out with a story or a post, and posting to our social accounts.";
     public const string Website = "https://projecteuthyna.com/";
     public const string Icon = "https://projecteuthyna.com/favicon.svg";
 
@@ -17,8 +17,12 @@ public static class ServerIdentity
     public const string Instructions = """
         Euthyna Social is Project Euthyna's social media platform. Its tools read the public record at
         projecteuthyna.com and return facts with the record pages and stories they come from, and they make
-        the images that go out with a story or a post. Nothing here posts to a social account. You see the
+        the images that go out with a story or a post, and they post to our social accounts. You see the
         tools your roles cover.
+
+        When you start work, call our_outbox: a post asked for earlier can fail after the conversation that
+        asked for it has ended, and you are the one who will see it. Tell the person you're working with
+        about anything it lists as stopped.
 
         Commissioning: bills_that_moved lists the bills in Congress that moved recently, closest to becoming
         law first. To commission a story, use the Euthyna Newsroom's create_work_item. A bill-story takes the
@@ -43,6 +47,20 @@ public static class ServerIdentity
         feed, and changes the public site: call it only with the version they said yes to. It can be set
         before the story is published, which is better; get_story_card then says whether the published page
         carries the card.
+
+        Posting: you ask for a post and the service sends it. our_accounts lists the accounts we post from
+        and each platform's rules; every post names one account, so the same words on three accounts is
+        three calls, and each can be written for its platform. check_post takes what post takes and sends
+        nothing: it returns the text as it will appear, its length against the limit, the card its link
+        shows, and anything that would stop it. Show the person you're working with what check_post
+        returned, and call post with the same arguments once they say yes.
+
+        post answers with a request and its state. A post of our own goes out within seconds and comes back
+        sent, with its URL. A reply to, quote of or mention of another account waits its turn, five minutes
+        after the last one, and comes back waiting: waiting is not posted, so never say it is. our_outbox
+        shows what is waiting and what failed; withdraw takes back a request that hasn't gone out. A reply
+        can name a request that is still waiting, which is how a thread is asked for in order. our_posts
+        reads what we have posted from the accounts themselves. No tool edits or deletes a post.
         """;
 
     public static Implementation Implementation(string version) => new()

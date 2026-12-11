@@ -41,6 +41,18 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # The outbox's store is tested against a real Postgres, the version production runs.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SOCIAL_TEST_POSTGRES: Host=localhost;Username=postgres;Password=test;Database=postgres
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
@@ -89,6 +101,13 @@ jobs:
     env:
       RG: ${{ vars.AZURE_RESOURCE_GROUP }}
       APP: ${{ vars.CONTAINER_APP }}
+      # Where the platforms' credentials are kept: the vault and the name of
+      # each account's secret. They are the environment's variables, not in
+      # the repository, and are never printed.
+      POSTING_VAULT: ${{ vars.POSTING_VAULT }}
+      POSTING_SECRET_BLUESKY: ${{ vars.POSTING_SECRET_BLUESKY }}
+      POSTING_SECRET_FACEBOOK: ${{ vars.POSTING_SECRET_FACEBOOK }}
+      POSTING_SECRET_THREADS: ${{ vars.POSTING_SECRET_THREADS }}
     steps:
       - uses: azure/login@v2
         with:
@@ -101,9 +120,16 @@ jobs:
       - name: Deploy the image
         run: |
           az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors
+          settings=()
+          if [ -n "$POSTING_VAULT" ]; then settings+=("Posting__Vault=$POSTING_VAULT"); fi
+          if [ -n "$POSTING_SECRET_BLUESKY" ]; then settings+=("Posting__Accounts__bluesky__Secret=$POSTING_SECRET_BLUESKY"); fi
+          if [ -n "$POSTING_SECRET_FACEBOOK" ]; then settings+=("Posting__Accounts__facebook__Secret=$POSTING_SECRET_FACEBOOK"); fi
+          if [ -n "$POSTING_SECRET_THREADS" ]; then settings+=("Posting__Accounts__threads__Secret=$POSTING_SECRET_THREADS"); fi
+          echo "Posting settings given: ${#settings[@]} of 4"
           az containerapp update -n "$APP" -g "$RG" \
             --image "$IMAGE:$GITHUB_SHA" \
             --min-replicas 1 --max-replicas 1 \
+            ${settings[@]:+--set-env-vars "${settings[@]}"} \
             --output none --only-show-errors
 
       - name: Wait for the new version to serve

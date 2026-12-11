@@ -47,6 +47,11 @@ a 30-second cold start, and the service is going to hold a live connection to
 Bluesky's Jetstream, which stops when no replica runs. One replica, not more,
 because one consumer of that stream is what we want.
 
+The deploy also hands the app its posting settings, from the `production`
+environment's variables: the key vault's address and the name of each
+account's secret (see [posting.md](posting.md)). It prints how many were
+given, never what they are.
+
 The workflow's logs are public. Its steps print states and the public address,
 and `az` runs with `--output none` so the app's configuration isn't printed.
 
@@ -61,6 +66,14 @@ and `az` runs with `--output none` so the app's configuration isn't printed.
 
 `/healthz` and `/` are open; everything else that touches Euthyna's data
 needs a token.
+
+## The database
+
+The service keeps what it has to remember in Postgres, in the `social`
+database, signing in as its managed identity with an Entra token. It makes
+and changes its own tables when it starts. The first table is the outbox's;
+see [posting.md](posting.md). The tests that need a database run against a
+Postgres 17 service in the workflow, and are skipped where there isn't one.
 
 ## Reading Euthyna's data
 
