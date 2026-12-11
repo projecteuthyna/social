@@ -116,8 +116,16 @@ public sealed class ImageToolsTests(McpEndpointTests.Factory factory) : IClassFi
         Assert.StartsWith("Says what the bill does", deck);
         Assert.EndsWith("Leave out to keep the deck.", deck);
         Assert.DoesNotContain("Null removes", deck);
-        Assert.Equal(["image"], tools.Single(t => t.Name == "revise_image").JsonSchema
-            .GetProperty("required").EnumerateArray().Select(r => r.GetString()));
+        var revise = tools.Single(t => t.Name == "revise_image").JsonSchema;
+        Assert.Equal(["image"], revise.GetProperty("required").EnumerateArray().Select(r => r.GetString()));
+
+        // What is required can't be null, and remove takes only the parts that can go.
+        var about = revise.GetProperty("properties").GetProperty("about");
+        Assert.Equal(["jurisdiction"], about.GetProperty("required").EnumerateArray().Select(r => r.GetString()));
+        Assert.Equal("string", about.GetProperty("properties").GetProperty("jurisdiction").GetProperty("type").GetString());
+        var parts = revise.GetProperty("properties").GetProperty("remove").GetProperty("items");
+        Assert.Equal(["deck", "note", "picture"], parts.GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("string", parts.GetProperty("type").GetString());
     }
 
     [Fact]
@@ -188,7 +196,7 @@ public sealed class ImageToolsTests(McpEndpointTests.Factory factory) : IClassFi
         {
             image = id, deck = "A deck.", remove = new[] { "deck" },
         }));
-        Assert.Contains("not \"headline\"", await Refused(client, "revise_image", new { image = id, remove = new[] { "headline" } }));
+        await Refused(client, "revise_image", new { image = id, remove = new[] { "headline" } });
         Assert.Equal(before, factory.Images.Revisions.Count);
     }
 
