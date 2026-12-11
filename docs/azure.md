@@ -7,7 +7,7 @@ in resource group `rg-euthyna-social`, in `westus2`.
 |---|---|
 | Log Analytics workspace `log-euthyna-social` | 30-day retention |
 | Container Apps environment `euthyna-social-env` | Logs to `log-euthyna-social` |
-| Container App `social` | External ingress on port 8080, at `social.whitewave-c5d00cd8.westus2.azurecontainerapps.io`. 0.25 vCPU, 0.5 GiB, 0 to 1 replicas. Runs a placeholder image. `mi-social` is attached, and its client ID is in the `AZURE_CLIENT_ID` environment variable. |
+| Container App `social` | External ingress on port 8080, at `social.whitewave-c5d00cd8.westus2.azurecontainerapps.io`. 0.25 vCPU, 0.5 GiB. Created with 0 to 1 replicas and a placeholder image; the deploy now sets exactly one replica, always on, and the service's image (see [design/service-and-deploy.md](design/service-and-deploy.md)). `mi-social` is attached, and its client ID is in the `AZURE_CLIENT_ID` environment variable. |
 | Postgres Flexible Server `euthyna-social-pg` | Postgres 17, B1ms, 32 GB. Entra sign-in only. The firewall admits Azure services. Database `social`. |
 | Storage account `euthynasocial` | Shared keys disabled, no public blob access. Container `jetstream`, where a lifecycle rule deletes blobs 7 days after they are created. |
 | Managed identity `mi-social` | For a running service |
