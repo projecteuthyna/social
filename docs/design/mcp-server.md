@@ -13,7 +13,7 @@ It introduces itself as **Euthyna Social**, beside the **Euthyna Newsroom**:
 |---|---|
 | Name | `euthyna-social` |
 | Title, shown to people | `Euthyna Social` |
-| Description | Project Euthyna's social media platform: read-only tools over the public record, starting with the bills to commission stories from. |
+| Description | Project Euthyna's social media platform: the bills to commission stories from, and the images that go out with a story or a post. |
 | Website | `https://projecteuthyna.com/` |
 | Icon | the site's `favicon.svg` |
 | Version | the commit it was built from |
@@ -26,8 +26,9 @@ everywhere.
 ## Instructions
 
 The server sends agents a short orientation when they connect: what it's for,
-that its tools are read-only and return facts with their sources, and how its
-results feed the Newsroom. It's in `src/Social/Mcp/ServerIdentity.cs`, and
+that its tools return facts with their sources, how its results feed the
+Newsroom, and how an image is made, shown and used. Nothing on the server
+posts. It's in `src/Social/Mcp/ServerIdentity.cs`, and
 changes with the tools: each tool's own description says what it returns, and
 the instructions say how the tools fit together and with the Newsroom.
 
@@ -41,12 +42,19 @@ instructions.
 
 A caller needs an Entra ID token for `euthyna-social-mcp` (scope
 `api://636c4e39-a881-447f-aff0-4f17b887913c/access_as_user`, or an app token)
-carrying the app role `Social.Read`. Wren's agent identity holds it.
+carrying one of its app roles. Connecting takes any of them, and each tool
+asks for its own, so a caller sees and can call only the tools their roles
+cover.
+
+| Role | Tools |
+|---|---|
+| `Social.Read` | The tools that read the record: `bills_that_moved`. |
+| `Social.Images.Write` | The tools that make images and set a story's card. See [images.md](images.md). |
 
 - No token: 401, pointing to `/.well-known/oauth-protected-resource/mcp`,
   which names the service itself as the authorization server and the scope
   to ask for.
-- A token without the role: 403.
+- A token with none of the roles: 403.
 
 `/healthz` and `/` stay open. No keys or shared secrets.
 
@@ -102,7 +110,7 @@ so it survives deploys.
 
 - **Claude** (a custom connector): the URL above, nothing else. Claude
   discovers the sign-in endpoints and registers itself. The person
-  connecting needs the `Social.Read` role.
+  connecting needs one of the server's roles.
 - **Copilot Studio:** add an MCP server with the URL above, name
   `Euthyna Social` and the description above, and OAuth 2.0 with dynamic
   discovery. If Copilot Studio gives the connection its own callback URL,

@@ -1,12 +1,15 @@
 using System.ComponentModel;
+using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using Polly;
+using Social.Mcp;
 
 namespace Social.Commissioning;
 
 /// <summary>The tools Wren commissions stories with.</summary>
 [McpServerToolType]
+[Authorize(Roles = McpRoles.Read)]
 public sealed class CommissioningTools(BillsThatMoved billsThatMoved)
 {
     [McpServerTool(
