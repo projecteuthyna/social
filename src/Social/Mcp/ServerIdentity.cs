@@ -59,7 +59,10 @@ public static class ServerIdentity
         sent, with its URL. A reply to, quote of or mention of another account waits its turn, five minutes
         after the last one, and comes back waiting: waiting is not posted, so never say it is. our_outbox
         shows what is waiting and what failed; withdraw takes back a request that hasn't gone out. A reply
-        can name a request that is still waiting, which is how a thread is asked for in order. our_posts
+        can name a request that is still waiting, which is how a thread is asked for in order. repost, like
+        and follow are requests too, for the accounts our_accounts says can do them: a repost or a like goes
+        out at once, and a follow waits its turn like a reply. Each is a public act in our name, so ask the
+        person you're working with first. our_posts
         reads what we have posted from the accounts themselves. No tool edits or deletes a post.
         """;
 

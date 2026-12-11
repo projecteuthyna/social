@@ -58,6 +58,10 @@ public sealed class FakeWorld : HttpMessageHandler
     public Dictionary<string, string> Handles { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, JsonObject> BlueskyPosts { get; } = [];
     public List<JsonObject> BlueskyRecords { get; } = [];
+
+    /// <summary>Our reposts, likes and follows: the record made, by collection and what it is of.</summary>
+    public Dictionary<(string Collection, string Subject), string> BlueskyActs { get; } = [];
+    public bool BlueskyHidesViewer { get; set; }
     public List<int> BlueskyBlobs { get; } = [];
     public int BlueskySessions { get; private set; }
     public bool ExpireBlueskySessionOnce { get; set; }
@@ -180,6 +184,14 @@ public sealed class FakeWorld : HttpMessageHandler
                     return instead;
                 }
                 var record = JsonNode.Parse(body)!["record"]!.AsObject();
+                var collection = JsonNode.Parse(body)!["collection"]!.GetValue<string>();
+                if (collection != "app.bsky.feed.post")
+                {
+                    var of = record["subject"] is JsonObject strong ? strong["uri"]!.GetValue<string>() : record["subject"]!.GetValue<string>();
+                    var act = $"at://did:plc:us/{collection}/3act{++ids}";
+                    BlueskyActs[(collection, of)] = act;
+                    return Json(new JsonObject { ["uri"] = act, ["cid"] = "cid-act" });
+                }
                 BlueskyRecords.Add(record.DeepClone().AsObject());
                 var rkey = $"3made{++ids}";
                 var made = $"at://did:plc:us/app.bsky.feed.post/{rkey}";
@@ -190,6 +202,34 @@ public sealed class FakeWorld : HttpMessageHandler
                     ["record"] = record.DeepClone(),
                 };
                 return Json(new JsonObject { ["uri"] = made, ["cid"] = $"cid-{rkey}" });
+            case "app.bsky.feed.getPosts" or "app.bsky.actor.getProfile" when BlueskyHidesViewer:
+                return BlueskyError(HttpStatusCode.BadRequest, "InvalidRequest", "Not available to an app password");
+            case "app.bsky.feed.getPosts":
+                var wanted = HttpUtility.ParseQueryString(uri.Query)["uris"]!;
+                if (!BlueskyPosts.TryGetValue(wanted, out var post))
+                {
+                    return Json(new JsonObject { ["posts"] = new JsonArray() });
+                }
+                var seen = post.DeepClone().AsObject();
+                var viewer = new JsonObject();
+                if (BlueskyActs.TryGetValue(("app.bsky.feed.like", wanted), out var liked))
+                {
+                    viewer["like"] = liked;
+                }
+                if (BlueskyActs.TryGetValue(("app.bsky.feed.repost", wanted), out var reposted))
+                {
+                    viewer["repost"] = reposted;
+                }
+                seen["viewer"] = viewer;
+                return Json(new JsonObject { ["posts"] = new JsonArray(seen) });
+            case "app.bsky.actor.getProfile":
+                var who = HttpUtility.ParseQueryString(uri.Query)["actor"]!;
+                var relation = new JsonObject();
+                if (BlueskyActs.TryGetValue(("app.bsky.graph.follow", who), out var followed))
+                {
+                    relation["following"] = followed;
+                }
+                return Json(new JsonObject { ["did"] = who, ["viewer"] = relation });
             default:
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
@@ -232,6 +272,16 @@ public sealed class FakeWorld : HttpMessageHandler
                     }
                 }
                 return Json(new JsonObject { ["posts"] = posts });
+            case "app.bsky.actor.getProfile":
+                var actor = query["actor"]!;
+                var known = Handles.FirstOrDefault(h => h.Key.Equals(actor, StringComparison.OrdinalIgnoreCase) || h.Value == actor);
+                return known.Key is null
+                    ? BlueskyError(HttpStatusCode.BadRequest, "InvalidRequest", "Profile not found")
+                    : Json(new JsonObject
+                    {
+                        ["did"] = known.Value, ["handle"] = known.Key, ["displayName"] = "A made-up account",
+                        ["description"] = "Made up for a test.",
+                    });
             case "app.bsky.feed.getAuthorFeed":
                 return Json(new JsonObject { ["feed"] = BlueskyFeed.DeepClone() });
             default:

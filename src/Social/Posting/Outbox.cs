@@ -21,7 +21,7 @@ public sealed record ImageView(Guid Image, string Version, string Url, string Al
 
 /// <summary>A request as an agent sees it.</summary>
 public sealed record RequestView(
-    Guid Id, string State, string Account, string Text, string? Link, string? ReplyTo, string? Quote, PostAbout? About,
+    Guid Id, string Kind, string State, string Account, TargetView? Subject, string Text, string? Link, string? ReplyTo, string? Quote, PostAbout? About,
     bool Outreach, DateTimeOffset CreatedAt, DateTimeOffset? Expected, int? Behind, DateTimeOffset? LapsesAt,
     string? Url, DateTimeOffset? SentAt, string? Failure);
 
@@ -195,6 +195,11 @@ public sealed class Outbox(
                     : $"{argument} takes a post's URL, not a request id.");
                 return (null, null);
             }
+            if (parent.Kind != PostRequest.Post)
+            {
+                problems.Add($"{argument}: request {id} is a {parent.Kind}, not a post, so there is nothing to answer.");
+                return (null, null);
+            }
             if (parent.Account != account.Name)
             {
                 problems.Add($"{argument}: request {id} is for {parent.Account}, and this post is for {account.Name}.");
@@ -281,6 +286,65 @@ public sealed class Outbox(
         return request;
     }
 
+    /// <summary>
+    /// Takes a request to repost or like a post, or to follow an account. A
+    /// follow reaches out to another account, so it waits its turn with the
+    /// replies; a repost or a like goes at once.
+    /// </summary>
+    public async Task<PostRequest> SubmitActAsync(string kind, string accountName, string subject, CancellationToken cancellationToken)
+    {
+        var account = Account(accountName);
+        var platform = Platform(account);
+        if (!platform.Rules.Can.Contains(kind))
+        {
+            throw new CheckProblem(
+                $"Nothing was done: a {kind} isn't something the service can do on {account.Platform} yet. " +
+                "our_accounts says what each account can do.");
+        }
+        if (string.IsNullOrWhiteSpace(subject))
+        {
+            throw new CheckProblem(kind == PostRequest.Follow ? "Say which account to follow." : $"Say which post to {kind}, by its URL.");
+        }
+        TargetPost target;
+        try
+        {
+            target = kind == PostRequest.Follow
+                ? await platform.FindAccountAsync(account, subject, cancellationToken)
+                : await platform.FindPostAsync(account, subject, cancellationToken);
+        }
+        catch (CheckProblem e)
+        {
+            throw new CheckProblem("Nothing was done. " + e.Message);
+        }
+        if (kind == PostRequest.Follow && target.Ours)
+        {
+            throw new CheckProblem($"Nothing was done: {target.Author} is the account itself.");
+        }
+
+        var now = time.GetUtcNow();
+        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            kind, account = account.Name, subject = target.Ref.Text("uri") ?? target.Ref.Text("did") ?? target.Url,
+        }))));
+        if (await store.RepeatAsync(fingerprint, now - settings.RepeatWindow, cancellationToken) is { } first)
+        {
+            throw new CheckProblem(first.State == PostRequest.Sent
+                ? $"Nothing was done: this is the same as request {first.Id}, which was done a moment ago."
+                : $"Nothing was done: this is the same as request {first.Id}, which is {first.State}. our_outbox shows it.");
+        }
+        var request = new PostRequest
+        {
+            Id = Guid.NewGuid(), Kind = kind, Account = account.Name, Outreach = kind == PostRequest.Follow,
+            State = PostRequest.Waiting, Fingerprint = fingerprint,
+            Draft = new PostDraft(account.Name, null, null, null, null, null),
+            Prepared = new Prepared("", null, [], null, null, null, new Dictionary<string, string>(), target),
+            CreatedAt = Made(now), LapsesAt = now + settings.ActLifetime,
+        };
+        await store.AddAsync(request, cancellationToken);
+        Nudge();
+        return request;
+    }
+
     /// <summary>Requests go out in the order they were asked for, so no two are made at the same instant.</summary>
     private DateTimeOffset Made(DateTimeOffset now)
     {
@@ -333,6 +397,7 @@ public sealed class Outbox(
         }
         throw new CheckProblem(request.State switch
         {
+            PostRequest.Sent when request.Kind != PostRequest.Post => $"Request {id} has already been done, and no tool undoes a {request.Kind}.",
             PostRequest.Sent => $"Request {id} has already been sent: {request.Url}. No tool takes a post down.",
             PostRequest.Sending => $"Request {id} is being sent right now, and can't be withdrawn.",
             _ => $"Request {id} is {request.State}; there is nothing to withdraw.",
@@ -363,7 +428,9 @@ public sealed class Outbox(
         urls.Count == 0 ? Task.FromResult<IReadOnlyList<PostRequest>>([]) : store.ByUrlAsync(urls, cancellationToken);
 
     private static RequestView View(PostRequest request, Slot? slot) => new(
-        request.Id, request.State, request.Account, request.Prepared.Text, request.Prepared.Link,
+        request.Id, request.Kind, request.State, request.Account,
+        request.Prepared.Subject is { } subject ? new TargetView(subject.Url, null, subject.Author, subject.Text) : null,
+        request.Prepared.Text, request.Prepared.Link,
         request.Draft.ReplyTo, request.Draft.Quote, request.About, request.Outreach, request.CreatedAt,
         request.State == PostRequest.Waiting ? slot?.At : null,
         request.State == PostRequest.Waiting ? slot?.Behind : null,
@@ -484,7 +551,7 @@ public sealed class Outbox(
                 : late with
                 {
                     State = PostRequest.Failed, DoneAt = now,
-                    Failure = $"It couldn't be sent for {Words(settings.OwnPostLifetime)}. The last attempt: {late.Failure ?? "none was made"}",
+                    Failure = $"It couldn't be sent for {Words(late.Kind == PostRequest.Post ? settings.OwnPostLifetime : settings.ActLifetime)}. The last attempt: {late.Failure ?? "none was made"}",
                 }, PostRequest.Waiting, cancellationToken);
         }
 
@@ -541,7 +608,12 @@ public sealed class Outbox(
                 {
                     ReplyTo = new TargetPost(parent.Url ?? "", "@" + account.Handle, "", true, parent.SentRef?.DeepClone().AsObject() ?? []),
                 };
-            var sent = await Platform(account).SendAsync(account, post, cancellationToken);
+            var sent = request.Kind == PostRequest.Post
+                ? await Platform(account).SendAsync(account, post, cancellationToken)
+                : await Platform(account).ActAsync(
+                    account, request.Kind,
+                    request.Prepared.Subject ?? throw new PlatformRefused($"The service lost track of what to {request.Kind}. Ask again."),
+                    cancellationToken);
             done = sending with { State = PostRequest.Sent, DoneAt = time.GetUtcNow(), Url = sent.Url, SentRef = sent.Ref, Failure = null };
         }
         catch (PlatformBusy e)

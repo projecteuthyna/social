@@ -11,6 +11,9 @@ public sealed record PlatformRules(int MaxLength, int MaxImages, IReadOnlyList<s
     public const string Images = "images";
     public const string Reply = "reply";
     public const string Quote = "quote";
+    public const string Repost = "repost";
+    public const string Like = "like";
+    public const string Follow = "follow";
 }
 
 public sealed record MentionSeen(string Handle, bool Known);
@@ -55,6 +58,18 @@ public interface IPlatform
     /// unknown (<see cref="OutcomeUnknown"/>) and nothing is retried.
     /// </summary>
     Task<SentPost> SendAsync(Account account, Prepared post, CancellationToken cancellationToken);
+
+    /// <summary>An account to follow, by its handle or profile URL. A <see cref="CheckProblem"/> when there is none.</summary>
+    Task<TargetPost> FindAccountAsync(Account account, string who, CancellationToken cancellationToken) =>
+        throw new CheckProblem($"Following isn't something the service can do on {Name} yet.");
+
+    /// <summary>
+    /// Reposts or likes a post, or follows an account. Doing what is already
+    /// done changes nothing and succeeds. Failures are sorted as for
+    /// <see cref="SendAsync"/>.
+    /// </summary>
+    Task<SentPost> ActAsync(Account account, string kind, TargetPost subject, CancellationToken cancellationToken) =>
+        throw new PlatformRefused($"A {kind} isn't something the service can do on {Name} yet.");
 
     /// <summary>Our most recent posts on the account, newest first.</summary>
     Task<IReadOnlyList<OurPost>> RecentAsync(Account account, int limit, CancellationToken cancellationToken);

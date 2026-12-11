@@ -14,7 +14,10 @@ public sealed record ImageRef([property: JsonRequired] Guid Image, [property: Js
 public sealed record PostAbout(
     string? Story = null, string? Jurisdiction = null, string? Bill = null, string? Vote = null, string? Member = null);
 
-/// <summary>Another post that ours answers or quotes. <see cref="Ref"/> is the platform's own handle on it.</summary>
+/// <summary>
+/// Another post that ours answers, quotes, reposts or likes, or an account we
+/// follow. <see cref="Ref"/> is the platform's own handle on it.
+/// </summary>
 public sealed record TargetPost(string Url, string Author, string Text, bool Ours, JsonObject Ref);
 
 public sealed record PreparedImage(
@@ -23,7 +26,7 @@ public sealed record PreparedImage(
 /// <summary>A post checked and ready to send: everything the sender needs, with nothing left to look up but the page's card.</summary>
 public sealed record Prepared(
     string Text, string? Link, IReadOnlyList<PreparedImage> Images, TargetPost? ReplyTo, TargetPost? Quote,
-    string? Topic, IReadOnlyDictionary<string, string> Mentions);
+    string? Topic, IReadOnlyDictionary<string, string> Mentions, TargetPost? Subject = null);
 
 /// <summary>A request to act on one of our accounts, and what became of it.</summary>
 public sealed record PostRequest
@@ -36,8 +39,15 @@ public sealed record PostRequest
     public const string Withdrawn = "withdrawn";
 
     public required Guid Id { get; init; }
+
     public required string Account { get; init; }
-    public string Kind { get; init; } = "post";
+    public const string Post = "post";
+    public const string Repost = "repost";
+    public const string Like = "like";
+    public const string Follow = "follow";
+
+    /// <summary>What is asked for: a post, or a repost, like or follow of <see cref="Prepared.Subject"/>.</summary>
+    public string Kind { get; init; } = Post;
 
     /// <summary>Aimed at another account: a reply to, quote of or mention of someone else. Paced.</summary>
     public required bool Outreach { get; init; }

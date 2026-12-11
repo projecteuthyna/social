@@ -43,12 +43,15 @@ public sealed partial class Bluesky(
 
     public PlatformRules Rules { get; } = new(
         300, 4,
-        [PlatformRules.Link, PlatformRules.Images, PlatformRules.Reply, PlatformRules.Quote],
+        [
+            PlatformRules.Link, PlatformRules.Images, PlatformRules.Reply, PlatformRules.Quote,
+            PlatformRules.Repost, PlatformRules.Like, PlatformRules.Follow,
+        ],
         [
             "A link shows as a card built from the page it points to.",
             "A post takes a link or images, not both. A URL written in the text is still a link, without a card.",
             "A mention is written @handle with its domain, like @example.bsky.social, and has to be a real handle.",
-            "Replies to, quotes of and mentions of other accounts are sent five minutes apart.",
+            "Replies to, quotes of and mentions of other accounts, and follows, are sent five minutes apart.",
         ]);
 
     private IReadOnlyCollection<string> OurHosts => [record.Value.SiteBaseUrl.Host, "www." + record.Value.SiteBaseUrl.Host];
@@ -248,6 +251,98 @@ public sealed partial class Bluesky(
         return new SentPost(
             $"https://bsky.app/profile/{account.Handle}/post/{uri[(uri.LastIndexOf('/') + 1)..]}",
             new JsonObject { ["uri"] = uri, ["cid"] = answer.Body.Text("cid"), ["root"] = root?.DeepClone() ?? made });
+    }
+
+    [GeneratedRegex(@"^(?:https://bsky\.app/profile/([^/?#]+)/?|@?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)|(did:[a-z]+:[a-zA-Z0-9._:%-]+))$")]
+    private static partial Regex Who();
+
+    public async Task<TargetPost> FindAccountAsync(Account account, string who, CancellationToken cancellationToken)
+    {
+        var match = Who().Match(who.Trim());
+        if (!match.Success)
+        {
+            throw new CheckProblem(
+                $"A Bluesky account is named by its handle, like @example.bsky.social, or its profile's URL, and \"{who}\" is neither.");
+        }
+        var actor = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Success ? match.Groups[2].Value : match.Groups[3].Value;
+        var answer = await AppViewAsync(
+            $"app.bsky.actor.getProfile?actor={Uri.EscapeDataString(actor)}", cancellationToken, missingIsAnAnswer: true);
+        if (!answer.Ok || answer.Body.Text("did") is not { } did)
+        {
+            throw new CheckProblem($"Bluesky knows no account {(actor.StartsWith("did:", StringComparison.Ordinal) ? actor : "@" + actor)}.");
+        }
+        var handle = answer.Body.Text("handle") ?? actor;
+        var name = answer.Body.Text("displayName");
+        var says = PostText.Excerpt(answer.Body.Text("description"));
+        return new TargetPost(
+            $"https://bsky.app/profile/{handle}", "@" + handle,
+            string.IsNullOrWhiteSpace(name) ? says : string.IsNullOrWhiteSpace(says) ? name : $"{name}: {says}",
+            did == account.Id, new JsonObject { ["did"] = did });
+    }
+
+    public async Task<SentPost> ActAsync(Account account, string kind, TargetPost subject, CancellationToken cancellationToken)
+    {
+        var follow = kind == PostRequest.Follow;
+        var (collection, seen) = kind switch
+        {
+            PostRequest.Repost => ("app.bsky.feed.repost", "repost"),
+            PostRequest.Like => ("app.bsky.feed.like", "like"),
+            PostRequest.Follow => ("app.bsky.graph.follow", "following"),
+            _ => throw new PlatformRefused($"A {kind} isn't something the service can do on Bluesky."),
+        };
+        var target = follow ? subject.Ref.Text("did") : subject.Ref.Text("uri");
+        if (target is null)
+        {
+            throw new PlatformRefused($"The service lost track of what to {kind}. Ask again.");
+        }
+
+        // Asked of Bluesky as us, the post or profile says whether we've done this already.
+        // A second record would be a second like, so what is done is left as it is.
+        try
+        {
+            var read = follow
+                ? $"app.bsky.actor.getProfile?actor={Uri.EscapeDataString(target)}"
+                : $"app.bsky.feed.getPosts?uris={Uri.EscapeDataString(target)}";
+            var now = await AuthorizedAsync(account, token =>
+            {
+                var request = new HttpRequestMessage(HttpMethod.Get, new Uri(options.Value.BlueskyPds, read));
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                return request;
+            }, publishes: false, cancellationToken);
+            var viewer = follow ? now.Body?["viewer"] : (now.Body?["posts"] as JsonArray)?.FirstOrDefault()?["viewer"];
+            if (!follow && now.Body?["posts"] is JsonArray { Count: 0 })
+            {
+                throw new CheckProblem($"There is no longer a post at {subject.Url}.");
+            }
+            if (viewer.Text(seen) is { } already)
+            {
+                return new SentPost(subject.Url, new JsonObject { ["uri"] = already });
+            }
+        }
+        catch (PlatformRefused)
+        {
+            // Bluesky wouldn't say. Its answer to the act itself is the one that counts.
+        }
+
+        var record = new JsonObject
+        {
+            ["$type"] = collection,
+            ["subject"] = follow ? target : new JsonObject { ["uri"] = target, ["cid"] = subject.Ref.Text("cid") },
+            ["createdAt"] = time.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+        };
+        var answer = await AuthorizedAsync(account, token =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, new Uri(options.Value.BlueskyPds, "com.atproto.repo.createRecord"))
+            {
+                Content = JsonContent.Create(new JsonObject
+                {
+                    ["repo"] = account.Id, ["collection"] = collection, ["record"] = record.DeepClone(),
+                }),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return request;
+        }, publishes: true, cancellationToken);
+        return new SentPost(subject.Url, new JsonObject { ["uri"] = answer.Body.Text("uri") });
     }
 
     public async Task<IReadOnlyList<OurPost>> RecentAsync(Account account, int limit, CancellationToken cancellationToken)
