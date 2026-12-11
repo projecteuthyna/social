@@ -6,6 +6,8 @@ using Microsoft.Extensions.Options;
 using Social.Commissioning;
 using Social.Images;
 using Social.Mcp;
+using Social.Posting;
+using Social.Posting.Platforms;
 using Social.Record;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -67,6 +69,36 @@ builder.Services.AddHttpClient(ImageGuidance.HttpClient, (services, http) =>
 });
 builder.Services.AddSingleton<ImageGuidance>();
 
+// Posting. An agent asks for a post and the service sends it: requests are
+// kept in Postgres, and one sender works through them. The platforms'
+// credentials are read from the key vault as the managed identity. None of
+// the platform clients retries on its own: a post must not go out twice.
+builder.Services.Configure<PostingOptions>(builder.Configuration.GetSection("Posting"));
+builder.Services.AddSingleton<ISecretStore, KeyVaultSecrets>();
+foreach (var client in new[] { LinkCards.HttpClient, Bluesky.HttpClient, Facebook.HttpClient, Threads.HttpClient })
+{
+    builder.Services.AddHttpClient(client, http =>
+    {
+        http.Timeout = TimeSpan.FromSeconds(30);
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"euthyna-social/{version} (+https://projecteuthyna.com)");
+    })
+    // A token refresh carries the token in its URL, so these clients' requests are never logged.
+    .RemoveAllLoggers();
+}
+builder.Services.AddSingleton<ILinkCards, LinkCards>();
+builder.Services.AddSingleton<IPlatform, Bluesky>();
+builder.Services.AddSingleton<IPlatform, Facebook>();
+builder.Services.AddSingleton<IPlatform, Threads>();
+builder.Services.AddSingleton<IOutboxStore>(services =>
+{
+    var database = services.GetRequiredService<IOptions<PostingOptions>>().Value.Database;
+    return database.Host.Length == 0 && database.ConnectionString.Length == 0
+        ? new InMemoryOutboxStore()
+        : new PostgresOutboxStore(PostgresOutboxStore.Connect(database, services.GetRequiredService<TokenCredential>()));
+});
+builder.Services.AddSingleton<Outbox>();
+builder.Services.AddHostedService<Sender>();
+
 // The MCP server: stateless, so any request can go to any replica.
 builder.Services.AddMcpAccess(builder.Configuration);
 builder.Services
@@ -79,6 +111,9 @@ builder.Services
     .AddAuthorizationFilters()
     .WithTools<CommissioningTools>()
     .WithTools<ImageTools>()
+    .WithTools<OutboxReadTools>()
+    .WithTools<CheckTools>()
+    .WithTools<PostingTools>()
     // The image tools' arguments are described by the API's own guidance.
     .WithRequestFilters(filters => filters.AddListToolsFilter(next => async (context, cancellationToken) =>
         await context.Services!.GetRequiredService<ImageGuidance>()

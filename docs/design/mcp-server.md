@@ -13,7 +13,7 @@ It introduces itself as **Euthyna Social**, beside the **Euthyna Newsroom**:
 |---|---|
 | Name | `euthyna-social` |
 | Title, shown to people | `Euthyna Social` |
-| Description | Project Euthyna's social media platform: the bills to commission stories from, and the images that go out with a story or a post. |
+| Description | Project Euthyna's social media platform: the bills to commission stories from, the images that go out with a story or a post, and posting to our social accounts. |
 | Website | `https://projecteuthyna.com/` |
 | Icon | the site's `favicon.svg` |
 | Version | the commit it was built from |
@@ -27,8 +27,10 @@ everywhere.
 
 The server sends agents a short orientation when they connect: what it's for,
 that its tools return facts with their sources, how its results feed the
-Newsroom, and how an image is made, shown and used. Nothing on the server
-posts. It's in `src/Social/Mcp/ServerIdentity.cs`, and
+Newsroom, how an image is made, shown and used, and how posting works: to
+look at the outbox first, to check a post before asking for it, and that a
+request that is waiting is not posted. It's in
+`src/Social/Mcp/ServerIdentity.cs`, and
 changes with the tools: each tool's own description says what it returns, and
 the instructions say how the tools fit together and with the Newsroom.
 
@@ -48,15 +50,16 @@ cover.
 
 | Role | Tools |
 |---|---|
-| `Social.Read` | The tools that read the record: `bills_that_moved`. |
+| `Social.Read` | The tools that read: `bills_that_moved`, and `our_accounts`, `our_outbox`, `our_posts` and `check_post`. |
 | `Social.Images.Write` | The tools that make images and set a story's card. See [images.md](images.md). |
+| `Social.Posts.Write` | The tools that act on our social accounts: `post` and `withdraw`, and `check_post`. See [posting.md](posting.md). |
 
 - No token: 401, pointing to `/.well-known/oauth-protected-resource/mcp`,
   which names the service itself as the authorization server and the scope
   to ask for.
 - A token with none of the roles: 403.
 
-`/healthz` and `/` stay open. No keys or shared secrets.
+`/healthz` and `/` stay open. The server itself uses no keys or shared secrets.
 
 ### Signing in
 

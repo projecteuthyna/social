@@ -95,7 +95,7 @@ Agents making content on their own is not in scope. When it is, approval has
 to be Frank's own signed-in act, and it is designed then.
 
 Setting a story's card changes the public site. It doesn't post to a social
-account, and nothing on this server does.
+account; the posting tools do that, and are in [posting.md](posting.md).
 
 ## Access
 
@@ -107,8 +107,8 @@ tool asks for its own. A caller sees only the tools their roles cover.
 | `Social.Read` | `bills_that_moved` |
 | `Social.Images.Write` | the six image tools |
 
-An agent that only makes images needs no other role. Posting will get a role
-of its own.
+An agent that only makes images needs no other role. Posting has a role of
+its own, `Social.Posts.Write`.
 
 **To the API.** The service calls the API's service endpoints as its managed
 identity, `mi-social`, with an Entra token for the API carrying the app role
@@ -126,7 +126,6 @@ token.
 
 ## Not here
 
-- **Posting an image.** The posting tool will take an image and a version,
-  fetch the stored PNG, check it against its hash and upload it with the
-  post.
+- **Posting an image.** `post` takes an image and a version, and the stored
+  PNG goes out with the post. See [posting.md](posting.md).
 - **Shapes other than the link card**, and pictures other than drawings.

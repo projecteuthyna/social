@@ -10,13 +10,16 @@ namespace Social.Mcp;
 /// </summary>
 public static class McpRoles
 {
-    /// <summary>The tools that read the record.</summary>
+    /// <summary>The tools that read: the record, our accounts, our outbox and our posts.</summary>
     public const string Read = "Social.Read";
 
     /// <summary>The tools that make images and set a story's card.</summary>
     public const string ImagesWrite = "Social.Images.Write";
 
-    public static readonly string[] All = [Read, ImagesWrite];
+    /// <summary>The tools that act on our social accounts.</summary>
+    public const string PostsWrite = "Social.Posts.Write";
+
+    public static readonly string[] All = [Read, ImagesWrite, PostsWrite];
 }
 
 /// <summary>Who may call the MCP server: holders of an app role on its Entra app.</summary>

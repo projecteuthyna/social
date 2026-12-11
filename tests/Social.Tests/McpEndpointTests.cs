@@ -28,12 +28,31 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
     {
         public FakeRecordApi Api { get; } = new();
         public FakeShareImagesApi Images { get; } = new();
+        public FakeWorld World { get; } = new();
+        public FakeSecrets Secrets { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseSetting("VERSION", "test-sha");
+            // Requests are kept in memory, and the platforms and the vault are stand-ins.
+            builder.UseSetting("Posting:Database:Host", "");
+            builder.UseSetting("Posting:Accounts:bluesky:Secret", "bluesky-secret");
+            builder.UseSetting("Posting:Accounts:facebook:Secret", "facebook-secret");
+            builder.UseSetting("Posting:Accounts:threads:Secret", "threads-secret");
+            Secrets.Secrets["bluesky-secret"] = new("made-up-app-password", DateTimeOffset.UtcNow);
+            Secrets.Secrets["facebook-secret"] = new("made-up-system-user-token", DateTimeOffset.UtcNow);
+            Secrets.Secrets["threads-secret"] = new("made-up-threads-token", DateTimeOffset.UtcNow);
             builder.ConfigureTestServices(services =>
             {
+                services.AddSingleton<Social.Posting.ISecretStore>(Secrets);
+                foreach (var client in new[]
+                {
+                    Social.Posting.LinkCards.HttpClient, Social.Posting.Platforms.Bluesky.HttpClient,
+                    Social.Posting.Platforms.Facebook.HttpClient, Social.Posting.Platforms.Threads.HttpClient,
+                })
+                {
+                    services.AddHttpClient(client).ConfigurePrimaryHttpMessageHandler(() => World);
+                }
                 services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, HeaderRoles>(HeaderRoles.Name, null);
                 services.Configure<AuthenticationOptions>(o => o.DefaultScheme = HeaderRoles.Name);
                 services.AddSingleton<IRecordApi>(Api);
@@ -176,9 +195,8 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
     {
         await using var client = await Connect("Social.Read");
 
-        var tool = Assert.Single(await client.ListToolsAsync(cancellationToken: Ct));
+        var tool = Assert.Single(await client.ListToolsAsync(cancellationToken: Ct), t => t.Name == "bills_that_moved");
 
-        Assert.Equal("bills_that_moved", tool.Name);
         Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint);
         var properties = tool.JsonSchema.GetProperty("properties");
         Assert.Equal(
