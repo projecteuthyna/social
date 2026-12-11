@@ -20,7 +20,8 @@ public sealed class OutboxReadTools(Outbox outbox)
         ReadOnly = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
     [Description(
         "The social accounts we post from: each one's name, platform, handle and URL, what we use it for, and the " +
-        "platform's rules for a post (how long, how many images, whether it can reply or quote). Every tool that " +
+        "platform's rules for a post (how long, how many images), and what the account can do: reply, quote, " +
+        "repost, like, follow. Every tool that " +
         "acts takes an account by the name given here, and there is no default.")]
     public AccountsResult OurAccounts() => new(
         [.. outbox.Accounts.Select(a =>
@@ -57,7 +58,7 @@ public sealed class OutboxReadTools(Outbox outbox)
                 (0, 0) => "Nothing is waiting and nothing has failed.",
                 (_, 0) => "These are waiting, not posted. withdraw takes one back.",
                 _ => "Tell the person you're working with about each request under stopped: it did not go out, or " +
-                     "may not have. failure says why and what to do. Ask again with post only if it is still wanted.",
+                     "may not have. failure says why and what to do. Ask again only if it is still wanted.",
             });
         });
 
@@ -90,6 +91,7 @@ public sealed class OutboxReadTools(Outbox outbox)
                 }
             }
             var made = (await outbox.ByUrlAsync([.. posts.Select(p => p.Url)], cancellationToken))
+                .Where(r => r.Kind == PostRequest.Post)
                 .GroupBy(r => r.Url!).ToDictionary(g => g.Key, g => g.First());
             return new PostsResult(
                 [.. posts.OrderByDescending(p => p.PostedAt).Select(p => new PostView(
@@ -194,12 +196,65 @@ public sealed class PostingTools(Outbox outbox)
             return new RequestResult(view, Next(view));
         });
 
+    internal const string ActAccountHelp = "The account to act as, by the name our_accounts gives it, like bluesky:projecteuthyna.com.";
+
+    [McpServerTool(
+        Name = "repost", Title = "Repost",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true, UseStructuredContent = true)]
+    [Description(
+        "Asks the service to repost a post on one of our accounts, which puts it in front of our followers under " +
+        "our name, with no words of ours. To add words, use post with quote. It goes out within a few seconds " +
+        "and comes back sent; subject is the post, with its author and how it starts. Reposting what we have " +
+        "already reposted changes nothing. A repost is a public act in our name: call this only once the person " +
+        "you're working with has seen the post and said yes. our_accounts says which accounts can repost.")]
+    public Task<RequestResult> RepostAsync(
+        [Description(ActAccountHelp)] string account,
+        [Description("The URL of the post to repost.")] string post,
+        CancellationToken cancellationToken = default) => ActAsync(PostRequest.Repost, account, post, cancellationToken);
+
+    [McpServerTool(
+        Name = "like", Title = "Like",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true, UseStructuredContent = true)]
+    [Description(
+        "Asks the service to like a post from one of our accounts. Its author is told, and anyone can see that we " +
+        "liked it. It goes out within a few seconds and comes back sent; subject is the post, with its author and " +
+        "how it starts. Liking what we have already liked changes nothing. Call this only once the person " +
+        "you're working with has agreed to it. our_accounts says which accounts can like.")]
+    public Task<RequestResult> LikeAsync(
+        [Description(ActAccountHelp)] string account,
+        [Description("The URL of the post to like.")] string post,
+        CancellationToken cancellationToken = default) => ActAsync(PostRequest.Like, account, post, cancellationToken);
+
+    [McpServerTool(
+        Name = "follow", Title = "Follow",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true, UseStructuredContent = true)]
+    [Description(
+        "Asks the service to follow an account from one of ours. The account is told, and who we follow is public. " +
+        "A follow reaches out to another account, so it waits its turn with replies and mentions, five minutes " +
+        "after the last, and can come back waiting with about when: waiting is not followed. subject is the " +
+        "account, with its name and how it describes itself. Following an account we already follow changes " +
+        "nothing. Call this only once the person you're working with has agreed to it. our_accounts says which " +
+        "accounts can follow.")]
+    public Task<RequestResult> FollowAsync(
+        [Description(ActAccountHelp)] string account,
+        [Description("The account to follow: its handle, like @example.bsky.social, or its profile's URL.")] string who,
+        CancellationToken cancellationToken = default) => ActAsync(PostRequest.Follow, account, who, cancellationToken);
+
+    private Task<RequestResult> ActAsync(string kind, string account, string subject, CancellationToken cancellationToken) =>
+        Call(async () =>
+        {
+            var request = await outbox.SubmitActAsync(kind, account, subject, cancellationToken);
+            var view = await outbox.ViewAsync(await outbox.AnswerAsync(request, cancellationToken), cancellationToken);
+            return new RequestResult(view, Next(view));
+        });
+
     [McpServerTool(
         Name = "withdraw", Title = "Withdraw a request",
         ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
     [Description(
         "Takes back a request that is still waiting, so it is never sent. There is no editing a request: withdraw " +
-        "it and ask again with post. A request that has been sent can't be withdrawn, and no tool takes a post down.")]
+        "it and ask again. A request that has been sent can't be withdrawn, and no tool takes a post down or " +
+        "undoes a repost, like or follow.")]
     public Task<RequestResult> WithdrawAsync(
         [Description("The request's id, as post and our_outbox give it.")] Guid request,
         CancellationToken cancellationToken = default) =>
@@ -211,13 +266,16 @@ public sealed class PostingTools(Outbox outbox)
 
     internal static string Next(RequestView request) => request.State switch
     {
+        PostRequest.Sent when request.Kind != PostRequest.Post => $"Done: the {request.Kind} is made. subject is what it was of.",
         PostRequest.Sent => "It is posted, at url.",
+        PostRequest.Lapsed or PostRequest.Failed when request.Kind != PostRequest.Post =>
+            $"The {request.Kind} was not made, or may not have been: failure says which. Tell the person you're working with.",
         PostRequest.Waiting when request.Expected is { } at =>
-            $"It is waiting, not posted. It should go out about {at:HH:mm} UTC" +
+            $"It is waiting, not {(request.Kind == PostRequest.Post ? "posted" : "done")}. It should go out about {at:HH:mm} UTC" +
             (request.Behind > 0 ? $", behind {request.Behind} other{(request.Behind == 1 ? "" : "s")}" : "") +
             ". our_outbox with this id says what became of it; withdraw takes it back.",
         PostRequest.Waiting or PostRequest.Sending =>
-            "It is being sent, and isn't posted yet. Call our_outbox with this id in a few seconds to see whether it went out.",
+            "It is being sent, and isn't out yet. Call our_outbox with this id in a few seconds to see whether it went out.",
         PostRequest.Withdrawn => "It was withdrawn and will not be sent.",
         PostRequest.Lapsed => "It waited too long and was not sent. Ask again with post if it is still wanted.",
         _ => "It was not posted, or may not have been: failure says which, and what to do. Tell the person you're working with.",

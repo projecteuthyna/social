@@ -20,6 +20,9 @@ public sealed class PostingOptions
     /// <summary>How long a post of our own is retried while its platform doesn't answer.</summary>
     public TimeSpan OwnPostLifetime { get; set; } = TimeSpan.FromHours(1);
 
+    /// <summary>How long a repost, like or follow may wait before it is dropped.</summary>
+    public TimeSpan ActLifetime { get; set; } = TimeSpan.FromDays(1);
+
     /// <summary>An identical request within this long of the first is a repeat.</summary>
     public TimeSpan RepeatWindow { get; set; } = TimeSpan.FromMinutes(10);
 

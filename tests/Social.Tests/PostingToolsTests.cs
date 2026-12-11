@@ -62,7 +62,7 @@ public sealed class PostingToolsTests(McpEndpointTests.Factory factory) : IClass
             ["bills_that_moved", "check_post", "our_accounts", "our_outbox", "our_posts"],
             reading.Select(t => t.Name).Order(StringComparer.Ordinal));
         Assert.All(reading, t => Assert.True(t.ProtocolTool.Annotations?.ReadOnlyHint));
-        Assert.Equal(["check_post", "post", "withdraw"], posting.Select(t => t.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(["check_post", "follow", "like", "post", "repost", "withdraw"], posting.Select(t => t.Name).Order(StringComparer.Ordinal));
         Assert.All(posting, t => Assert.NotNull(t.ProtocolTool.OutputSchema));
         // check_post takes exactly what post takes, so what was checked is what is asked for.
         string[] Takes(McpClientTool tool) => [.. tool.JsonSchema.GetProperty("properties").EnumerateObject().Select(p => p.Name).Order()];
@@ -93,7 +93,7 @@ public sealed class PostingToolsTests(McpEndpointTests.Factory factory) : IClass
         var bluesky = accounts[0];
         Assert.Equal("@projecteuthyna.com", bluesky.GetProperty("handle").GetString());
         Assert.Equal(300, bluesky.GetProperty("maxLength").GetInt32());
-        Assert.Equal(["link", "images", "reply", "quote"], bluesky.GetProperty("can").EnumerateArray().Select(c => c.GetString()));
+        Assert.Equal(["link", "images", "reply", "quote", "repost", "like", "follow"], bluesky.GetProperty("can").EnumerateArray().Select(c => c.GetString()));
         Assert.Equal(500, accounts[2].GetProperty("maxLength").GetInt32());
         // Nothing about where a credential is kept leaves the service.
         Assert.DoesNotContain("secret", accounts.GetRawText(), StringComparison.OrdinalIgnoreCase);
@@ -276,5 +276,67 @@ public sealed class PostingToolsTests(McpEndpointTests.Factory factory) : IClass
 
         Assert.Contains("requires authorization", refused.Message);
         Assert.DoesNotContain(factory.World.BlueskyRecords, r => r["text"]!.GetValue<string>() == "Not allowed.");
+    }
+
+    [Fact]
+    public async Task A_like_and_a_repost_go_out_at_once_and_say_what_they_were_of()
+    {
+        await using var client = await Connect();
+        var theirs = factory.World.AddBlueskyPost("rep.example.com", "3liked", "A made-up post worth passing on.");
+
+        var liked = await Call(client, "like", new { account = Bluesky, post = theirs });
+        var reposted = await Call(client, "repost", new { account = Bluesky, post = theirs });
+
+        var like = liked.GetProperty("request");
+        Assert.Equal("like", like.GetProperty("kind").GetString());
+        Assert.Equal("sent", like.GetProperty("state").GetString());
+        Assert.False(like.GetProperty("outreach").GetBoolean());
+        Assert.Equal("@rep.example.com", like.GetProperty("subject").GetProperty("author").GetString());
+        Assert.Contains("worth passing on", like.GetProperty("subject").GetProperty("text").GetString());
+        Assert.Contains("the like is made", liked.GetProperty("next").GetString());
+        Assert.Equal("sent", reposted.GetProperty("request").GetProperty("state").GetString());
+        var uri = "at://did:plc:rep/app.bsky.feed.post/3liked";
+        Assert.True(factory.World.BlueskyActs.ContainsKey(("app.bsky.feed.like", uri)));
+        Assert.True(factory.World.BlueskyActs.ContainsKey(("app.bsky.feed.repost", uri)));
+
+        Assert.Contains("the same as request", await Refused(client, "like", new { account = Bluesky, post = theirs }));
+        Assert.Contains("no tool undoes a like", await Refused(client, "withdraw", new { request = like.GetProperty("id").GetGuid() }));
+        // A like is not a post to answer, and not a post of ours.
+        Assert.Contains("is a like, not a post", await Refused(client, "post", new { account = Bluesky, text = "A reply to nothing.", reply_to = like.GetProperty("id").GetGuid() }));
+    }
+
+    [Fact]
+    public async Task A_follow_is_asked_for_by_handle_and_names_the_account()
+    {
+        await using var client = await Connect();
+        factory.World.Handles["newsroom.example.org"] = "did:plc:newsroom";
+
+        var followed = await Call(client, "follow", new { account = Bluesky, who = "@newsroom.example.org" });
+
+        var request = followed.GetProperty("request");
+        Assert.Equal("follow", request.GetProperty("kind").GetString());
+        Assert.True(request.GetProperty("outreach").GetBoolean());
+        Assert.Equal("https://bsky.app/profile/newsroom.example.org", request.GetProperty("subject").GetProperty("url").GetString());
+        Assert.Contains(request.GetProperty("state").GetString(), new[] { "sent", "waiting" });
+
+        Assert.Contains("Bluesky knows no account @nobody.example.org", await Refused(client, "follow", new { account = Bluesky, who = "nobody.example.org" }));
+        Assert.Contains("is the account itself", await Refused(client, "follow", new { account = Bluesky, who = "https://bsky.app/profile/projecteuthyna.com" }));
+    }
+
+    [Fact]
+    public async Task An_account_that_cannot_like_or_follow_says_so()
+    {
+        await using var client = await Connect();
+
+        Assert.Contains(
+            "a like isn't something the service can do on facebook yet",
+            await Refused(client, "like", new { account = "facebook:projecteuthyna", post = "https://www.facebook.com/made-up/posts/1" }));
+        Assert.Contains(
+            "a follow isn't something the service can do on threads yet",
+            await Refused(client, "follow", new { account = "threads:projecteuthyna", who = "@someone" }));
+
+        var accounts = await Call(client, "our_accounts", new { });
+        var bluesky = accounts.GetProperty("accounts").EnumerateArray().Single(a => a.GetProperty("platform").GetString() == "bluesky");
+        Assert.Contains("follow", bluesky.GetProperty("can").EnumerateArray().Select(c => c.GetString()));
     }
 }

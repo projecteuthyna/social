@@ -52,7 +52,7 @@ cover.
 |---|---|
 | `Social.Read` | The tools that read: `bills_that_moved`, and `our_accounts`, `our_outbox`, `our_posts` and `check_post`. |
 | `Social.Images.Write` | The tools that make images and set a story's card. See [images.md](images.md). |
-| `Social.Posts.Write` | The tools that act on our social accounts: `post` and `withdraw`, and `check_post`. See [posting.md](posting.md). |
+| `Social.Posts.Write` | The tools that act on our social accounts: `post`, `repost`, `like`, `follow` and `withdraw`, and `check_post`. See [posting.md](posting.md). |
 
 - No token: 401, pointing to `/.well-known/oauth-protected-resource/mcp`,
   which names the service itself as the authorization server and the scope

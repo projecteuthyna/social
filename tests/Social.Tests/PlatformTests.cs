@@ -412,4 +412,75 @@ public sealed class PlatformTests
         Assert.Equal([new MentionSeen("@someone", true)], check.Mentions);
         Assert.Contains("can't check that the account exists", Assert.Single(check.Warnings));
     }
+
+    [Fact]
+    public async Task Bluesky_likes_and_reposts_a_post_by_its_strong_reference()
+    {
+        var bluesky = Bluesky();
+        var url = world.AddBlueskyPost("rep.example.com", "3theirs", "A made-up post.");
+        var post = await bluesky.FindPostAsync(Bsky, url, Ct);
+
+        var liked = await bluesky.ActAsync(Bsky, PostRequest.Like, post, Ct);
+        await bluesky.ActAsync(Bsky, PostRequest.Repost, post, Ct);
+
+        Assert.Equal(url, liked.Url);
+        var uri = "at://did:plc:rep/app.bsky.feed.post/3theirs";
+        Assert.Equal(world.BlueskyActs[("app.bsky.feed.like", uri)], liked.Ref["uri"]!.GetValue<string>());
+        Assert.True(world.BlueskyActs.ContainsKey(("app.bsky.feed.repost", uri)));
+    }
+
+    [Fact]
+    public async Task Bluesky_leaves_alone_what_is_already_done()
+    {
+        var bluesky = Bluesky();
+        var post = await bluesky.FindPostAsync(Bsky, world.AddBlueskyPost("rep.example.com", "3once", "A made-up post."), Ct);
+        var who = await bluesky.FindAccountAsync(Bsky, "rep.example.com", Ct);
+        var first = await bluesky.ActAsync(Bsky, PostRequest.Like, post, Ct);
+        var followed = await bluesky.ActAsync(Bsky, PostRequest.Follow, who, Ct);
+        var made = world.Calls.Count(c => c.Url.EndsWith("createRecord", StringComparison.Ordinal));
+
+        var again = await bluesky.ActAsync(Bsky, PostRequest.Like, post, Ct);
+        var followedAgain = await bluesky.ActAsync(Bsky, PostRequest.Follow, who, Ct);
+
+        Assert.Equal(made, world.Calls.Count(c => c.Url.EndsWith("createRecord", StringComparison.Ordinal)));
+        Assert.Equal(first.Ref["uri"]!.GetValue<string>(), again.Ref["uri"]!.GetValue<string>());
+        Assert.Equal(followed.Ref["uri"]!.GetValue<string>(), followedAgain.Ref["uri"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Bluesky_acts_even_when_it_will_not_say_what_we_have_done()
+    {
+        world.BlueskyHidesViewer = true;
+        var bluesky = Bluesky();
+        var who = await bluesky.FindAccountAsync(Bsky, "https://bsky.app/profile/rep.example.com", Ct);
+
+        var followed = await bluesky.ActAsync(Bsky, PostRequest.Follow, who, Ct);
+
+        Assert.Equal("https://bsky.app/profile/rep.example.com", followed.Url);
+        Assert.Equal("@rep.example.com", who.Author);
+        Assert.False(who.Ours);
+        Assert.True(world.BlueskyActs.ContainsKey(("app.bsky.graph.follow", "did:plc:rep")));
+    }
+
+    [Fact]
+    public async Task Bluesky_finds_an_account_by_handle_url_or_did_and_refuses_what_is_none()
+    {
+        var bluesky = Bluesky();
+
+        Assert.Equal("did:plc:rep", (await bluesky.FindAccountAsync(Bsky, "@rep.example.com", Ct)).Ref["did"]!.GetValue<string>());
+        Assert.Equal("@rep.example.com", (await bluesky.FindAccountAsync(Bsky, "did:plc:rep", Ct)).Author);
+        Assert.True((await bluesky.FindAccountAsync(Bsky, "projecteuthyna.com", Ct)).Ours);
+        Assert.Contains("is neither", (await Assert.ThrowsAsync<CheckProblem>(() => bluesky.FindAccountAsync(Bsky, "the congressman", Ct))).Message);
+        Assert.Contains("knows no account", (await Assert.ThrowsAsync<CheckProblem>(() => bluesky.FindAccountAsync(Bsky, "@nobody.example.com", Ct))).Message);
+    }
+
+    [Fact]
+    public async Task A_like_cut_off_is_of_unknown_outcome()
+    {
+        var bluesky = Bluesky();
+        var post = await bluesky.FindPostAsync(Bsky, world.AddBlueskyPost("rep.example.com", "3cut", "A made-up post."), Ct);
+        world.OnBlueskyCreate = () => throw new HttpRequestException("cut off");
+
+        await Assert.ThrowsAsync<OutcomeUnknown>(() => bluesky.ActAsync(Bsky, PostRequest.Like, post, Ct));
+    }
 }

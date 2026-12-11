@@ -11,9 +11,9 @@ image, answer someone, or put someone else's post in front of our readers.
 The tools here are the first part of a larger set, laid out by the work a
 social media manager does: see what is happening, decide what deserves
 attention, say something or lend attention to someone, and learn from how it
-went. This step is the saying. Reading what is said to us and about what we
-cover, and the smaller acts (reposts, likes, follows), come after it and use
-what is built here.
+went. This step is the saying, and the smaller acts beside it: reposts, likes
+and follows. Reading what is said to us and about what we cover comes after
+it and uses what is built here.
 
 ## An agent asks; the service posts
 
@@ -31,6 +31,9 @@ Requests are kept in Postgres, and one sender works through them.
 | Which accounts do we have, and which is for what? | `our_accounts` | Each account: its name, platform, handle and URL, what we use it for, and the platform's rules for a post. |
 | Will this post work? | `check_post` | Takes what `post` takes and sends nothing. The text as it will appear, its length against the limit, the link as it will be sent and its card, each mention, the post it answers or quotes, when it would go out, and every problem that would stop it. |
 | Say it. | `post` | A request and its state: `sent` with the post's URL, or `waiting` with about when. |
+| Put their post in front of our readers. | `repost` | A request, as `post` gives. `subject` is the post, with its author and how it starts. |
+| Show we saw it. | `like` | The same. |
+| Keep up with them. | `follow` | The same. `subject` is the account, with its name and how it describes itself. |
 | What's going out, and did anything fail? | `our_outbox` | What is waiting, and what failed or lapsed in the last two days, with why. |
 | Stop that one. | `withdraw` | Takes back a request that hasn't been sent. |
 | What have we said? | `our_posts` | Our recent posts, read from the accounts themselves, with counts where the platform gives them. |
@@ -73,6 +76,14 @@ Each result carries a `next`: a sentence or two on what to do now.
   out yet has no URL, so `reply_to` takes a request's id as well. That is how
   a thread is asked for in order. If the request it answers never goes out,
   the reply fails and says why.
+- **A repost, a like and a follow are requests too.** They wait, fail and
+  show in `our_outbox` as a post does, and each says what it was of. Doing
+  what is already done changes nothing: the service asks the platform first
+  whether we have, and leaves it as it is. That also makes one that "may have
+  gone out" safe to ask for again.
+- **`our_accounts` says what each account can do.** `can` lists reply, quote,
+  repost, like and follow as the service has them for that platform. A tool
+  asked for what its account can't do refuses, saying so.
 - **`our_posts` reads the platforms.** They are the record of what we've
   posted, including posts made by hand. The service adds only what the
   platforms don't know: which request made a post, and what it was about.
@@ -92,8 +103,9 @@ Each result carries a `next`: a sentence or two on what to do now.
 
 An account that reaches out to others in bursts is taken for spam. So what is
 aimed at another account (a reply to them, a quote of them, a mention of
-them) goes out one at a time for each account of ours, five minutes apart,
-oldest first. Our own posts, and replies in our own threads, aren't paced.
+them, a follow of them) goes out one at a time for each account of ours, five
+minutes apart, oldest first. Our own posts, replies in our own threads, likes
+and reposts aren't paced.
 
 The spacing is a setting, the same on every platform until we learn that one
 needs something else.
@@ -103,7 +115,8 @@ needs something else.
 A reply sent hours late into a conversation that has moved on is worse than
 none. A request aimed at another account lapses after two hours of waiting.
 A post of our own waits only when its platform doesn't answer: it is tried
-again, with longer pauses, and fails after an hour.
+again, with longer pauses, and fails after an hour. A repost, a like or a
+follow keeps for a day.
 
 ### Repeats
 
@@ -138,6 +151,7 @@ work, and to tell the person it is working with about anything there.
 | Images | Up to 4, with alt text | 1, with alt text | 1, with alt text |
 | A reply | Under any post | Not built | Under our own posts |
 | A quote | Yes | Not built | Not built |
+| Repost, like, follow | Yes | Not built | Not built |
 | Mentions | `@handle.domain`, checked to exist; an unknown one is refused | None | `@username`, as typed; can't be checked |
 | Hashtags | Each becomes a tag | Left to Facebook | The first becomes the post's topic tag and leaves the text |
 
@@ -209,7 +223,7 @@ a request waits in, given by a person's own signed-in act.
 | Role | Tools |
 |---|---|
 | `Social.Read` | `our_accounts`, `our_outbox`, `our_posts`, `check_post` |
-| `Social.Posts.Write` | `post`, `withdraw`, `check_post` |
+| `Social.Posts.Write` | `post`, `repost`, `like`, `follow`, `withdraw`, `check_post` |
 
 Checking sends nothing, so either role can do it.
 
@@ -224,10 +238,9 @@ wanted, with a person watching.
 
 ## Not here yet
 
-- **Reposts, likes and follows.** They are requests like any other and use
-  the same outbox.
 - **Replies and mentions of us**, reading a thread or an account, and what is
   being said about what we cover.
 - **Scheduling and approval**, as states a request waits in.
-- **Replies and quotes on Facebook, and replies under other accounts' posts
-  and quotes on Threads.**
+- **Replies and quotes on Facebook, replies under other accounts' posts and
+  quotes on Threads, and reposts, likes and follows on both.**
+- **Undoing** a repost, a like or a follow.

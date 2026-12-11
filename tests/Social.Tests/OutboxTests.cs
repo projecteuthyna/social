@@ -12,8 +12,26 @@ namespace Social.Tests;
 public sealed class FakePlatform : IPlatform
 {
     public string Name => "bluesky";
-    public PlatformRules Rules { get; } = new(300, 4, [PlatformRules.Link, PlatformRules.Images, PlatformRules.Reply, PlatformRules.Quote], []);
+    public PlatformRules Rules { get; } = new(
+        300, 4,
+        [PlatformRules.Link, PlatformRules.Images, PlatformRules.Reply, PlatformRules.Quote, PlatformRules.Like, PlatformRules.Follow],
+        []);
     public List<Prepared> Sent { get; } = [];
+    public List<(string Kind, string Of)> Acts { get; } = [];
+    public Exception? FailActs { get; set; }
+
+    public Task<TargetPost> FindAccountAsync(Account account, string who, CancellationToken cancellationToken) =>
+        Task.FromResult(new TargetPost($"https://bsky.app/profile/{who}", "@" + who, "A made-up account", false, new JsonObject { ["did"] = "did:plc:" + who }));
+
+    public Task<SentPost> ActAsync(Account account, string kind, TargetPost subject, CancellationToken cancellationToken)
+    {
+        if (FailActs is not null)
+        {
+            throw FailActs;
+        }
+        Acts.Add((kind, subject.Url));
+        return Task.FromResult(new SentPost(subject.Url, new JsonObject { ["uri"] = "at://made-up/" + Acts.Count }));
+    }
     public Func<Prepared, Exception?>? Fail { get; set; }
 
     public Task<TargetPost> FindPostAsync(Account account, string url, CancellationToken cancellationToken) =>
@@ -363,5 +381,66 @@ public sealed class OutboxTests
 
         Assert.True(await outbox.RunOnceAsync(Ct));
         Assert.Single(platform.Sent);
+    }
+
+    [Fact]
+    public async Task A_like_goes_at_once_and_a_follow_waits_its_turn_with_the_replies()
+    {
+        var reply = await Ask("One.", replyTo: "https://bsky.app/profile/rep.example.com/post/3a");
+        var follow = await outbox.SubmitActAsync(PostRequest.Follow, Us, "rep.example.com", Ct);
+        var like = await outbox.SubmitActAsync(PostRequest.Like, Us, "https://bsky.app/profile/rep.example.com/post/3a", Ct);
+
+        await Run();
+
+        Assert.Equal(PostRequest.Sent, (await Now(reply)).State);
+        Assert.Equal(PostRequest.Sent, (await Now(like)).State);
+        Assert.Equal(PostRequest.Waiting, (await Now(follow)).State);
+        Assert.Equal(clock.Now + TimeSpan.FromMinutes(5), (await outbox.ViewAsync(await Now(follow), Ct)).Expected);
+
+        clock.Pass(TimeSpan.FromMinutes(5));
+        await Run();
+
+        Assert.Equal(PostRequest.Sent, (await Now(follow)).State);
+        Assert.Equal([("like", "https://bsky.app/profile/rep.example.com/post/3a"), ("follow", "https://bsky.app/profile/rep.example.com")], platform.Acts);
+        Assert.Single(platform.Sent);
+    }
+
+    [Fact]
+    public async Task A_repost_is_refused_where_the_account_cannot_and_a_follow_lapses_after_a_day()
+    {
+        var refused = await Assert.ThrowsAsync<CheckProblem>(
+            () => outbox.SubmitActAsync(PostRequest.Repost, Us, "https://bsky.app/profile/rep.example.com/post/3a", Ct));
+        Assert.Contains("a repost isn't something the service can do on bluesky yet", refused.Message);
+
+        platform.FailActs = new PlatformBusy("Bluesky didn't answer.");
+        var follow = await outbox.SubmitActAsync(PostRequest.Follow, Us, "rep.example.com", Ct);
+        await Run();
+        Assert.Equal(PostRequest.Waiting, (await Now(follow)).State);
+
+        clock.Pass(TimeSpan.FromHours(23));
+        await Run();
+        Assert.Equal(PostRequest.Waiting, (await Now(follow)).State);
+
+        clock.Pass(TimeSpan.FromHours(1));
+        await Run();
+        Assert.Equal(PostRequest.Lapsed, (await Now(follow)).State);
+        Assert.Empty(platform.Acts);
+    }
+
+    [Fact]
+    public async Task A_like_that_may_have_been_made_is_not_made_again()
+    {
+        platform.FailActs = new OutcomeUnknown("Bluesky was cut off.");
+        var like = await outbox.SubmitActAsync(PostRequest.Like, Us, "https://bsky.app/profile/rep.example.com/post/3a", Ct);
+
+        await Run();
+        clock.Pass(TimeSpan.FromHours(1));
+        platform.FailActs = null;
+        await Run();
+
+        var now = await Now(like);
+        Assert.Equal(PostRequest.Failed, now.State);
+        Assert.True(now.MayHaveGoneOut);
+        Assert.Empty(platform.Acts);
     }
 }
