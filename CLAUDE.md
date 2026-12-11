@@ -25,11 +25,6 @@ for now.
   do and how we behave. Design says how the platform does it, and is yours to
   decide; record it in `docs/design/`. Change the strategy with Frank, not on
   your own, and keep it free of implementation.
-- **Where the strategy draws a firm line, the platform enforces it in code**,
-  not only in an agent's instructions. Nothing posts without Frank's approval,
-  so nothing the platform builds can publish without a recorded approval. Where
-  the strategy leaves something to judgment, or leaves it open, don't harden it
-  into a rule: bring the question to Frank.
 - **Facts come from the record.** Build on the knowledge base and the Newsroom
   rather than keeping a separate copy of the primary sources, and carry each
   fact's source with it.
@@ -56,8 +51,9 @@ for now.
 - **GitHub Actions deploys to Azure.** Deploys run from `main` in the
   `production` environment, signing in through its federated credential.
   Nothing deploys from a branch. Container images go to ghcr.io.
-- **The security model has no secrets.** Services reach Azure resources
-  through managed identities with Entra ID, and people and agents reach our
-  services through Entra ID too. Nothing uses keys, connection-string
-  passwords or shared secrets.
+- **Any secrets we need are kept in the key vault.** Services reach Azure
+  resources through managed identities with Entra ID, and people and agents
+  reach our services through Entra ID too. Where a secret can't be avoided,
+  the service reads it from the key vault with its managed identity, and it
+  never appears in settings, the repository or a log.
 - **`main` takes pull requests only.**
