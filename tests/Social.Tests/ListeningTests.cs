@@ -409,8 +409,12 @@ public sealed class FeedViewersTests
         using var key = new ViewerKey(k256);
         keys.Keys[Viewer] = key.Multibase;
 
-        Assert.Equal(Viewer, await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1)), Us, Ct));
-        Assert.Equal(Viewer, await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1), call: null), Us, Ct));
+        Assert.Equal(Viewer, await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
+        Assert.Equal(Viewer, await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1), call: null), Us, FeedViewers.Skeleton, Ct));
+        // Named with the feed service's name on our DID, as a request passed on by the viewer's own server can be.
+        Assert.Equal(Viewer, await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us + "#bsky_fg", Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
+        Assert.Equal(Viewer, await viewers.ViewerAsync(
+            "Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1), call: FeedViewers.Interactions), Us, FeedViewers.Interactions, Ct));
     }
 
     [Fact]
@@ -420,12 +424,14 @@ public sealed class FeedViewersTests
         using var other = new ViewerKey();
         keys.Keys[Viewer] = key.Multibase;
 
-        Assert.Null(await viewers.ViewerAsync(null, Us, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer not.a.token", Us, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, "did:web:elsewhere.example.com", Now.AddMinutes(1)), Us, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(-5)), Us, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1), call: "com.atproto.repo.createRecord"), Us, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + other.Token(Viewer, Us, Now.AddMinutes(1)), Us, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token("did:plc:unknown", Us, Now.AddMinutes(1)), Us, Ct));
+        Assert.Null(await viewers.ViewerAsync(null, Us, FeedViewers.Skeleton, Ct));
+        Assert.Null(await viewers.ViewerAsync("Bearer not.a.token", Us, FeedViewers.Skeleton, Ct));
+        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, "did:web:elsewhere.example.com", Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
+        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(-5)), Us, FeedViewers.Skeleton, Ct));
+        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1), call: "com.atproto.repo.createRecord"), Us, FeedViewers.Skeleton, Ct));
+        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1)), Us, FeedViewers.Interactions, Ct));
+        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us + "#other", Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
+        Assert.Null(await viewers.ViewerAsync("Bearer " + other.Token(Viewer, Us, Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
+        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token("did:plc:unknown", Us, Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
     }
 }

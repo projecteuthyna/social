@@ -13,7 +13,16 @@ public sealed record Followed(string Did, string Handle, string? Name, DateTimeO
 /// </summary>
 public sealed record FeedEntry(long Id, string PostUri, string PostDid, string ActorDid, string? RepostUri, long AtUs);
 
-/// <summary>What listening keeps: the follow list, the feed's entries, and the reader's place in the stream.</summary>
+/// <summary>
+/// What a viewer of the feed told Bluesky's app about a post: that they want
+/// more like it, or less. One is kept for a viewer and a post, the latest.
+/// </summary>
+public sealed record FeedSignal(string ViewerDid, string PostUri, bool More, DateTimeOffset At);
+
+/// <summary>
+/// What listening keeps: the follow list, the feed's entries, the viewers'
+/// signals, and the reader's place in the stream.
+/// </summary>
 public interface IListeningStore
 {
     /// <summary>Makes the tables, if they aren't there. Safe to call again.</summary>
@@ -45,6 +54,12 @@ public interface IListeningStore
     /// <summary>The authors of the posts on the feed, which is who a deleted post on it can belong to.</summary>
     Task<IReadOnlyCollection<string>> PostAuthorsAsync(CancellationToken cancellationToken);
 
+    /// <summary>Keeps signals. A viewer's later signal on a post replaces their earlier one.</summary>
+    Task SignalAsync(IReadOnlyCollection<FeedSignal> signals, CancellationToken cancellationToken);
+
+    /// <summary>How many signals are kept, of each kind.</summary>
+    Task<(long More, long Less)> SignalCountsAsync(CancellationToken cancellationToken);
+
     /// <summary>The reader's place in the stream, in Jetstream's microseconds; null before it has one.</summary>
     Task<long?> CursorAsync(CancellationToken cancellationToken);
 
@@ -57,6 +72,7 @@ public sealed class InMemoryListeningStore : IListeningStore
     private readonly Lock gate = new();
     private readonly Dictionary<string, Followed> follows = [];
     private readonly List<FeedEntry> entries = [];
+    private readonly Dictionary<(string Viewer, string Post), FeedSignal> signals = [];
     private long nextId = 1;
     private long? cursor;
 
@@ -151,6 +167,26 @@ public sealed class InMemoryListeningStore : IListeningStore
         lock (gate)
         {
             return Task.FromResult<IReadOnlyCollection<string>>([.. entries.Select(e => e.PostDid).Distinct()]);
+        }
+    }
+
+    public Task SignalAsync(IReadOnlyCollection<FeedSignal> given, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            foreach (var signal in given)
+            {
+                signals[(signal.ViewerDid, signal.PostUri)] = signal;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<(long More, long Less)> SignalCountsAsync(CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            return Task.FromResult(((long)signals.Values.Count(s => s.More), (long)signals.Values.Count(s => !s.More)));
         }
     }
 
@@ -300,6 +336,36 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
             found.Add(reader.GetString(0));
         }
         return found;
+    }
+
+    public async Task SignalAsync(IReadOnlyCollection<FeedSignal> signals, CancellationToken cancellationToken)
+    {
+        // One statement can't change a row twice, so only the last signal for a viewer and a post is sent.
+        var last = signals.GroupBy(s => (s.ViewerDid, s.PostUri)).Select(g => g.Last()).ToList();
+        if (last.Count == 0)
+        {
+            return;
+        }
+        await using var command = database.CreateCommand(
+            """
+            insert into feed_signals (viewer_did, post_uri, more, at)
+            select * from unnest($1::text[], $2::text[], $3::boolean[], $4::timestamptz[])
+            on conflict (viewer_did, post_uri) do update set more = excluded.more, at = excluded.at
+            """);
+        command.Parameters.AddWithValue(last.Select(s => s.ViewerDid).ToArray());
+        command.Parameters.AddWithValue(last.Select(s => s.PostUri).ToArray());
+        command.Parameters.AddWithValue(last.Select(s => s.More).ToArray());
+        command.Parameters.AddWithValue(last.Select(s => s.At.UtcDateTime).ToArray());
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<(long More, long Less)> SignalCountsAsync(CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand(
+            "select count(*) filter (where more), count(*) filter (where not more) from feed_signals");
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return (reader.GetInt64(0), reader.GetInt64(1));
     }
 
     public async Task<long?> CursorAsync(CancellationToken cancellationToken)

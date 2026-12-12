@@ -54,6 +54,15 @@ public static class PostgresSchema
             value bigint not null
         );
         """,
+        """
+        create table feed_signals (
+            viewer_did text not null,
+            post_uri text not null,
+            more boolean not null,
+            at timestamptz not null,
+            primary key (viewer_did, post_uri)
+        );
+        """,
     ];
 
     /// <summary>

@@ -192,7 +192,10 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
              record["description"]!.GetValue<string>(), record["createdAt"]!.GetValue<string>()));
 
         var after = await Call(client, "feed_status");
+        Assert.True(record["acceptsInteractions"]!.GetValue<bool>());
         Assert.True(after.GetProperty("feed").GetProperty("published").GetBoolean());
+        Assert.True(after.GetProperty("feed").GetProperty("takesSignals").GetBoolean());
+        Assert.Equal("A made-up description.", after.GetProperty("feed").GetProperty("description").GetString());
         Assert.Equal(Us, after.GetProperty("feed").GetProperty("serviceDid").GetString());
         Assert.Equal(1, after.GetProperty("viewers").GetInt32());
         Assert.False(after.GetProperty("reader").GetProperty("enabled").GetBoolean());
@@ -201,6 +204,110 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
             "publish_feed", new Dictionary<string, object?> { ["name"] = new string('a', 25), ["description"] = "A made-up description." },
             cancellationToken: Ct);
         Assert.True(tooLong.IsError);
+    }
+
+    [Fact]
+    public async Task A_record_published_before_signals_is_reported_as_not_taking_them()
+    {
+        await using var client = await Connect();
+        await Call(client, "add_to_follow_list", new { accounts = new[] { "rep.example.com" } });
+        shared.World.BlueskyPut.Clear();
+        shared.World.BlueskyPut[("app.bsky.feed.generator", "euthyna")] = new JsonObject
+        {
+            ["did"] = Us, ["displayName"] = "Euthyna Feed", ["description"] = "A made-up description.",
+        };
+
+        var status = await Call(client, "feed_status");
+
+        // With its name and description, which publishing again to turn signals on has to repeat.
+        Assert.False(status.GetProperty("feed").GetProperty("takesSignals").GetBoolean());
+        Assert.Equal("Euthyna Feed", status.GetProperty("feed").GetProperty("name").GetString());
+        Assert.Equal("A made-up description.", status.GetProperty("feed").GetProperty("description").GetString());
+    }
+
+    private async Task<HttpResponseMessage> Send(string? token, string body)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/xrpc/app.bsky.feed.sendInteractions")
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        };
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+        return await factory.CreateClient().SendAsync(request, Ct);
+    }
+
+    private static string Interactions(params (string Post, string Event)[] sent) => new JsonObject
+    {
+        ["interactions"] = new JsonArray([.. sent.Select(s => (JsonNode)new JsonObject
+        {
+            ["item"] = s.Post, ["event"] = "app.bsky.feed.defs#" + s.Event, ["feedContext"] = "made-up",
+        })]),
+    }.ToJsonString();
+
+    private async Task<(long More, long Less)> Signals()
+    {
+        await using var client = await Connect("Social.Read");
+        var signals = (await Call(client, "feed_status")).GetProperty("signals");
+        return (signals.GetProperty("more").GetInt64(), signals.GetProperty("less").GetInt64());
+    }
+
+    [Fact]
+    public async Task The_viewers_more_and_less_are_kept_and_nothing_else_they_did()
+    {
+        var token = key.Token(Viewer, Us, Now.AddMinutes(1), call: FeedViewers.Interactions);
+
+        var response = await Send(token, Interactions(
+            (Events.PostUri(Events.Rep, "p1"), "requestMore"),
+            (Events.PostUri(Events.Rep, "p2"), "requestLess"),
+            (Events.PostUri(Events.Rep, "p3"), "requestLess"),
+            (Events.PostUri(Events.Rep, "p4"), "interactionSeen"),
+            (Events.PostUri(Events.Rep, "p5"), "interactionLike"),
+            ("https://example.com/not-a-post", "requestMore")));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("{}", await response.Content.ReadAsStringAsync(Ct));
+        Assert.Equal((1, 2), await Signals());
+
+        // A change of mind replaces the earlier signal.
+        await Send(token, Interactions((Events.PostUri(Events.Rep, "p2"), "requestMore")));
+        Assert.Equal((2, 1), await Signals());
+    }
+
+    [Fact]
+    public async Task Signals_from_anyone_else_are_answered_and_not_kept()
+    {
+        var sent = Interactions((Events.PostUri(Events.Rep, "p1"), "requestMore"));
+
+        // Signed out; signed in but not who the feed is for; the viewer's name under another key; a token for another call.
+        foreach (var token in new[]
+        {
+            null,
+            strangersKey.Token(Events.Stranger, Us, Now.AddMinutes(1), call: FeedViewers.Interactions),
+            strangersKey.Token(Viewer, Us, Now.AddMinutes(1), call: FeedViewers.Interactions),
+            key.Token(Viewer, Us, Now.AddMinutes(1)),
+        })
+        {
+            var response = await Send(token, sent);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("{}", await response.Content.ReadAsStringAsync(Ct));
+        }
+
+        Assert.Equal((0, 0), await Signals());
+    }
+
+    [Fact]
+    public async Task Signals_that_arent_what_the_app_sends_are_refused_or_passed_over()
+    {
+        var token = key.Token(Viewer, Us, Now.AddMinutes(1), call: FeedViewers.Interactions);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(token, "not json")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(token, "")).StatusCode);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await Send(token, new string(' ', 300 * 1024))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(token, "[]")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(token, """{"interactions":[7,null,{"item":7,"event":"app.bsky.feed.defs#requestMore"},{"event":"app.bsky.feed.defs#requestMore"}]}""")).StatusCode);
+        Assert.Equal((0, 0), await Signals());
     }
 
     [Fact]

@@ -312,7 +312,11 @@ public sealed class FakeWorld : HttpMessageHandler
                     ? BlueskyError(HttpStatusCode.BadRequest, "InvalidRequest", "could not find feed")
                     : Json(new JsonObject
                     {
-                        ["view"] = new JsonObject { ["uri"] = feed, ["did"] = record["did"]!.DeepClone(), ["displayName"] = record["displayName"]!.DeepClone() },
+                        ["view"] = new JsonObject
+                        {
+                            ["uri"] = feed, ["did"] = record["did"]!.DeepClone(), ["displayName"] = record["displayName"]!.DeepClone(),
+                            ["description"] = record["description"]?.DeepClone(), ["acceptsInteractions"] = record["acceptsInteractions"]?.DeepClone(),
+                        },
                         ["isOnline"] = true, ["isValid"] = true,
                     });
             case "app.bsky.feed.getAuthorFeed":

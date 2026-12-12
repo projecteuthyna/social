@@ -63,13 +63,21 @@ public sealed class DidKeys(IHttpClientFactory clients, IOptions<ListeningOption
 }
 
 /// <summary>
-/// Who is asking for the feed. Bluesky sends each request with a short-lived
-/// token signed by the viewer's own account key, naming the viewer, this
-/// service and the call. A request without one that checks out has no viewer.
+/// Who is asking. Bluesky sends each request with a short-lived token signed
+/// by the viewer's own account key, naming the viewer, this service and the
+/// call. A request without one that checks out has no viewer.
 /// </summary>
 public sealed class FeedViewers(IDidKeys keys, IOptions<ListeningOptions> options, TimeProvider time)
 {
-    private const string Call = "app.bsky.feed.getFeedSkeleton";
+    /// <summary>The call that asks for a page of the feed.</summary>
+    public const string Skeleton = "app.bsky.feed.getFeedSkeleton";
+
+    /// <summary>The call that brings a viewer's signals.</summary>
+    public const string Interactions = "app.bsky.feed.sendInteractions";
+
+    /// <summary>The name a feed's service goes by in a DID document.</summary>
+    public const string ServiceName = "#bsky_fg";
+
     private const int MaxToken = 4096;
     private static readonly TimeSpan Skew = TimeSpan.FromSeconds(30);
 
@@ -82,8 +90,12 @@ public sealed class FeedViewers(IDidKeys keys, IOptions<ListeningOptions> option
         .Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Select(v => v.TrimStart('@').ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>The viewer's DID, when the request carries a token that is theirs, for us, and current.</summary>
-    public async Task<string?> ViewerAsync(string? authorization, string audience, CancellationToken cancellationToken)
+    /// <summary>
+    /// The viewer's DID, when the request carries a token that is theirs, for
+    /// us, for this call, and current. A token names us by our DID, with or
+    /// without the name of the feed service on it.
+    /// </summary>
+    public async Task<string?> ViewerAsync(string? authorization, string audience, string call, CancellationToken cancellationToken)
     {
         if (authorization is null || !authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
             || authorization.Length > MaxToken)
@@ -102,10 +114,11 @@ public sealed class FeedViewers(IDidKeys keys, IOptions<ListeningOptions> option
             var algorithm = Text(header.RootElement, "alg");
             var issuer = Text(claims.RootElement, "iss");
             // A token for another service, another call, or another time is nobody's.
-            if (issuer is null || algorithm is not ("ES256K" or "ES256") || Text(claims.RootElement, "aud") != audience
+            var named = Text(claims.RootElement, "aud");
+            if (issuer is null || algorithm is not ("ES256K" or "ES256") || (named != audience && named != audience + ServiceName)
                 || !claims.RootElement.TryGetProperty("exp", out var exp) || !exp.TryGetInt64(out var expires)
                 || DateTimeOffset.FromUnixTimeSeconds(expires) + Skew < time.GetUtcNow()
-                || (claims.RootElement.TryGetProperty("lxm", out var lxm) && lxm.GetString() != Call))
+                || (claims.RootElement.TryGetProperty("lxm", out var lxm) && lxm.GetString() != call))
             {
                 return null;
             }

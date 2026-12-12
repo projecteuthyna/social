@@ -69,7 +69,9 @@ public static class ServerIdentity
         list is kept privately in this service: it is not who our account follows on Bluesky, adding to it
         follows nobody, and nobody on Bluesky can see it. follow_list reads it, and add_to_follow_list and
         remove_from_follow_list change it; change it when the person you're working with asks. feed_status
-        says whether the feed is being kept up to date. publish_feed puts the feed's name and description on
+        says whether the feed is being kept up to date, and counts the posts its viewers have marked "Show
+        more like this" or "Show less like this" in the Bluesky app; those marks are kept, and change
+        nothing on the feed yet. publish_feed puts the feed's name and description on
         our Bluesky profile, which is public: call it only with words the person you're working with has
         said yes to.
         """;

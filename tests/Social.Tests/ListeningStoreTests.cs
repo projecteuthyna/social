@@ -84,6 +84,23 @@ public abstract class ListeningStoreTests
     }
 
     [Fact]
+    public async Task A_viewers_latest_signal_on_a_post_is_the_one_kept()
+    {
+        Needs();
+        var at = new DateTimeOffset(2026, 12, 12, 15, 0, 0, TimeSpan.Zero);
+        var (first, second) = (Events.PostUri(Events.Rep, "p1"), Events.PostUri(Events.Rep, "p2"));
+
+        Assert.Equal((0, 0), await Store.SignalCountsAsync(Ct));
+        await Store.SignalAsync([], Ct);
+        await Store.SignalAsync([new("did:plc:viewer", first, true, at), new("did:plc:viewer", second, true, at)], Ct);
+        await Store.SignalAsync([new("did:plc:another", first, true, at)], Ct);
+        // A change of mind, twice in one batch: the last stands.
+        await Store.SignalAsync([new("did:plc:viewer", first, true, at.AddMinutes(1)), new("did:plc:viewer", first, false, at.AddMinutes(2))], Ct);
+
+        Assert.Equal((2, 1), await Store.SignalCountsAsync(Ct));
+    }
+
+    [Fact]
     public async Task The_readers_place_is_kept()
     {
         Needs();
@@ -125,7 +142,7 @@ public sealed class PostgresListeningStoreTests : ListeningStoreTests, IAsyncLif
         source = NpgsqlDataSource.Create(Database);
         store = new PostgresListeningStore(source);
         await store.PrepareAsync(Ct);
-        await using var clear = source.CreateCommand("truncate follow_list, feed_entries, listening_state");
+        await using var clear = source.CreateCommand("truncate follow_list, feed_entries, feed_signals, listening_state");
         await clear.ExecuteNonQueryAsync(Ct);
     }
 
