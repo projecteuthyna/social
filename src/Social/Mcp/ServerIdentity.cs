@@ -83,9 +83,10 @@ public static class ServerIdentity
         committee are followed for who they are, so their posts are never left out, and the scoring applies
         to the rest. The posts scored under the line are shown on a second feed, Euthyna Not, which
         publish_feed publishes with feed "not", and scored_posts lists them with the examples each score
-        came from. set_feed_filtering says whether the feed itself leaves those posts out: feed_status
-        gives it as scoring.filtering, and says how often the scoring agrees with the viewers' own marks,
-        which is how to judge, with the person you're working with, whether filtering should be on.
+        came from. The feed itself leaves those posts out while filtering is on, which feed_status gives
+        as scoring.filtering and no tool changes. A viewer's "Show less like this" on the feed and "Show
+        more like this" on Euthyna Not correct the scoring's mistakes, and feed_status says how often
+        the scoring agrees with the viewers' own marks.
         """;
 
     public static Implementation Implementation(string version) => new()

@@ -34,6 +34,9 @@ public sealed class Feed(
     /// <summary>The record key of Euthyna Not.</summary>
     public string NotKey => options.Value.NotFeedKey;
 
+    /// <summary>Whether the feed leaves out the posts scored under the line.</summary>
+    public bool Filtering => options.Value.Filtering;
+
     /// <summary>The feed's address on Bluesky, or null when no Bluesky account is configured.</summary>
     public string? Uri => UriOf(Key);
 
@@ -242,12 +245,12 @@ public static class FeedEndpoints
                 // The feed exists for everyone and has posts only for the viewers it is for.
                 return Results.Json(new JsonObject { ["feed"] = new JsonArray() });
             }
-            // Euthyna Not is the posts scored under the line. The feed itself is every post, or with filtering on,
-            // every post but those.
+            // Euthyna Not is the posts scored under the line. The feed itself is every post but those, or with
+            // filtering off or no model, every post.
             var not = asked == feed.NotUri;
             return Results.Json(await feed.PageAsync(
                 Math.Clamp(limit ?? 50, 1, 100), cursor, cancellationToken,
-                not ? scorer.Line : null, !not && scorer.Filtering ? scorer.Line : null));
+                not ? scorer.Line : null, !not && feed.Filtering && scorer.Ready ? scorer.Line : null));
         });
 
         // What viewers did with the feed's posts, as the app reports it, in batches.

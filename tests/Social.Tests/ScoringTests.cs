@@ -269,7 +269,7 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
     }
 
     [Fact]
-    public async Task Euthyna_Not_shows_the_posts_scored_under_the_line_and_the_feed_still_shows_every_post()
+    public async Task Euthyna_Not_shows_the_posts_scored_under_the_line_and_the_feed_shows_the_rest()
     {
         await Follow();
         var vote = await Posted("s2-vote", Vote, 1);
@@ -278,46 +278,13 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
         await Score();
         var late = await Posted("s2-later", Match, 4);
 
-        Assert.Equal([late, unscored, match, vote], await Skeleton(OurFeed));
         // A post with no score yet is on the feed and not on Euthyna Not.
+        Assert.Equal([late, vote], await Skeleton(OurFeed));
         Assert.Equal([unscored, match], await Skeleton(NotFeed));
+        Assert.Equal("on", (await Call(await Connect(), "feed_status")).GetProperty("scoring").GetProperty("filtering").GetString());
 
         var described = JsonNode.Parse(await factory.CreateClient().GetStringAsync("/xrpc/app.bsky.feed.describeFeedGenerator", Ct))!;
         Assert.Equal([OurFeed, NotFeed], described["feeds"]!.AsArray().Select(f => f!["uri"]!.GetValue<string>()));
-    }
-
-    [Fact]
-    public async Task With_filtering_on_the_feed_leaves_out_what_Euthyna_Not_shows_and_switching_it_off_brings_it_back()
-    {
-        await using var client = await Connect();
-        await Follow();
-        var vote = await Posted("s10-vote", Vote, 1);
-        var match = await Posted("s10-match", Match, 2);
-        await Score();
-        var late = await Posted("s10-late", Match, 3);
-        Assert.Equal("off", (await Call(client, "feed_status")).GetProperty("scoring").GetProperty("filtering").GetString());
-
-        var on = await Call(client, "set_feed_filtering", new { on = true });
-
-        Assert.Equal("on", on.GetProperty("filtering").GetString());
-        Assert.Equal(1, on.GetProperty("leftOut").GetInt64());
-        // A post with no score yet is kept.
-        Assert.Equal([late, vote], await Skeleton(OurFeed));
-        Assert.Equal([match], await Skeleton(NotFeed));
-        Assert.Equal("on", (await Call(client, "feed_status")).GetProperty("scoring").GetProperty("filtering").GetString());
-
-        // A member's post is on the feed whatever it scores, and a new topic leaves the switch as it was.
-        await Call(client, "set_account_kind", new { accounts = new[] { "rep.example.com" }, kind = "member" });
-        Assert.Equal([late, match, vote], await Skeleton(OurFeed));
-        await Call(client, "set_account_kind", new { accounts = new[] { "rep.example.com" }, kind = "other" });
-        await Call(client, "set_feed_topic", new { belongs = Topic.Default.More, doesNotBelong = Topic.Default.Less });
-        Assert.True(Scorer.Filtering);
-
-        var off = await Call(client, "set_feed_filtering", new { on = false });
-
-        Assert.Equal("off", off.GetProperty("filtering").GetString());
-        Assert.Equal([late, match, vote], await Skeleton(OurFeed));
-        Assert.Equal([match], await Skeleton(NotFeed));
     }
 
     [Fact]
@@ -410,7 +377,7 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
 
         var scoring = status.GetProperty("scoring");
         Assert.True(scoring.GetProperty("ready").GetBoolean());
-        Assert.Equal("off", scoring.GetProperty("filtering").GetString());
+        Assert.Equal("on", scoring.GetProperty("filtering").GetString());
         Assert.Equal(5, scoring.GetProperty("scored").GetInt64());
         Assert.Equal(0, scoring.GetProperty("waiting").GetInt64());
         Assert.Equal(2, scoring.GetProperty("examples").GetProperty("belonging").GetInt32());

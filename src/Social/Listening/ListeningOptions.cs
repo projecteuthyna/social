@@ -54,6 +54,12 @@ public sealed class ListeningOptions
     /// <summary>The record key of Euthyna Not, the feed of the posts the scoring would leave out.</summary>
     public string NotFeedKey { get; set; } = "euthyna-not";
 
+    /// <summary>
+    /// On, the feed leaves out the posts scored under the line, the ones Euthyna Not shows. Off, every post is on
+    /// the feed whatever its score.
+    /// </summary>
+    public bool Filtering { get; set; } = true;
+
     /// <summary>The folder the embedding model's files are in: under the service's own folder unless a full path.</summary>
     public string ModelFolder { get; set; } = "model";
 
