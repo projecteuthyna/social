@@ -444,6 +444,27 @@ public sealed partial class Bluesky(
         }
     }
 
+    /// <summary>A public read from Bluesky, with no session. A 400 is an answer when <paramref name="missingIsAnAnswer"/>.</summary>
+    public Task<PlatformHttp.Answer> ReadAsync(string call, CancellationToken cancellationToken, bool missingIsAnAnswer = false) =>
+        AppViewAsync(call, cancellationToken, missingIsAnAnswer);
+
+    /// <summary>Writes a record on our account at a key we choose, replacing what is there. Safe to repeat.</summary>
+    public async Task PutRecordAsync(Account account, string collection, string rkey, JsonObject record, CancellationToken cancellationToken)
+    {
+        await AuthorizedAsync(account, token =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, new Uri(options.Value.BlueskyPds, "com.atproto.repo.putRecord"))
+            {
+                Content = JsonContent.Create(new JsonObject
+                {
+                    ["repo"] = account.Id, ["collection"] = collection, ["rkey"] = rkey, ["record"] = record.DeepClone(),
+                }),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return request;
+        }, publishes: false, cancellationToken);
+    }
+
     private async Task<string?> ResolveAsync(string handle, CancellationToken cancellationToken)
     {
         var answer = await AppViewAsync(

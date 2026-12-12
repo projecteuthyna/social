@@ -13,7 +13,7 @@ It introduces itself as **Euthyna Social**, beside the **Euthyna Newsroom**:
 |---|---|
 | Name | `euthyna-social` |
 | Title, shown to people | `Euthyna Social` |
-| Description | Project Euthyna's social media platform: the bills to commission stories from, the images that go out with a story or a post, and posting to our social accounts. |
+| Description | Project Euthyna's social media platform: the bills to commission stories from, the images that go out with a story or a post, posting to our social accounts, and the Euthyna Feed. |
 | Website | `https://projecteuthyna.com/` |
 | Icon | the site's `favicon.svg` |
 | Version | the commit it was built from |
@@ -29,7 +29,8 @@ The server sends agents a short orientation when they connect: what it's for,
 that its tools return facts with their sources, how its results feed the
 Newsroom, how an image is made, shown and used, and how posting works: to
 look at the outbox first, to check a post before asking for it, and that a
-request that is waiting is not posted. It's in
+request that is waiting is not posted; and what the follow list is and that
+publishing the feed is public. It's in
 `src/Social/Mcp/ServerIdentity.cs`, and
 changes with the tools: each tool's own description says what it returns, and
 the instructions say how the tools fit together and with the Newsroom.
@@ -50,9 +51,9 @@ cover.
 
 | Role | Tools |
 |---|---|
-| `Social.Read` | The tools that read: `bills_that_moved`, and `our_accounts`, `our_outbox`, `our_posts` and `check_post`. |
+| `Social.Read` | The tools that read: `bills_that_moved`, and `our_accounts`, `our_outbox`, `our_posts` and `check_post`, and `follow_list` and `feed_status`. |
 | `Social.Images.Write` | The tools that make images and set a story's card. See [images.md](images.md). |
-| `Social.Posts.Write` | The tools that act on our social accounts: `post`, `repost`, `like`, `follow` and `withdraw`, and `check_post`. See [posting.md](posting.md). |
+| `Social.Posts.Write` | The tools that act on our social accounts: `post`, `repost`, `like`, `follow` and `withdraw`, and `check_post`. See [posting.md](posting.md). And the tools that change the follow list and publish the feed: `add_to_follow_list`, `remove_from_follow_list` and `publish_feed`. See [listening.md](listening.md). |
 
 - No token: 401, pointing to `/.well-known/oauth-protected-resource/mcp`,
   which names the service itself as the authorization server and the scope

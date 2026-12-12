@@ -9,7 +9,7 @@ public static class ServerIdentity
     public const string Title = "Euthyna Social";
     public const string Description =
         "Project Euthyna's social media platform: the bills to commission stories from, " +
-        "the images that go out with a story or a post, and posting to our social accounts.";
+        "the images that go out with a story or a post, posting to our social accounts, and the Euthyna Feed.";
     public const string Website = "https://projecteuthyna.com/";
     public const string Icon = "https://projecteuthyna.com/favicon.svg";
 
@@ -64,6 +64,14 @@ public static class ServerIdentity
         out at once, and a follow waits its turn like a reply. Each is a public act in our name, so ask the
         person you're working with first. our_posts
         reads what we have posted from the accounts themselves. No tool edits or deletes a post.
+
+        Listening: the Euthyna Feed is a Bluesky feed of the posts of the accounts on our follow list. The
+        list is kept privately in this service: it is not who our account follows on Bluesky, adding to it
+        follows nobody, and nobody on Bluesky can see it. follow_list reads it, and add_to_follow_list and
+        remove_from_follow_list change it; change it when the person you're working with asks. feed_status
+        says whether the feed is being kept up to date. publish_feed puts the feed's name and description on
+        our Bluesky profile, which is public: call it only with words the person you're working with has
+        said yes to.
         """;
 
     public static Implementation Implementation(string version) => new()

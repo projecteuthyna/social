@@ -36,6 +36,7 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
             builder.UseSetting("VERSION", "test-sha");
             // Requests are kept in memory, and the platforms and the vault are stand-ins.
             builder.UseSetting("Posting:Database:Host", "");
+            builder.UseSetting("Listening:Enabled", "false");
             builder.UseSetting("Posting:Accounts:bluesky:Secret", "bluesky-secret");
             builder.UseSetting("Posting:Accounts:facebook:Secret", "facebook-secret");
             builder.UseSetting("Posting:Accounts:threads:Secret", "threads-secret");

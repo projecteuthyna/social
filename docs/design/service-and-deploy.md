@@ -43,14 +43,15 @@ and nothing here uses secrets.
 
 The app runs **exactly one replica, always on** (`--min-replicas 1
 --max-replicas 1`), set by the deploy so it lives in code. Scaling to zero cost
-a 30-second cold start, and the service is going to hold a live connection to
-Bluesky's Jetstream, which stops when no replica runs. One replica, not more,
+a 30-second cold start, and the service holds a live connection to
+Bluesky's Jetstream (see [listening.md](listening.md)), which stops when no replica runs. One replica, not more,
 because one consumer of that stream is what we want.
 
 The deploy also hands the app its posting settings, from the `production`
 environment's variables: the key vault's address and the name of each
-account's secret (see [posting.md](posting.md)). It prints how many were
-given, never what they are.
+account's secret (see [posting.md](posting.md)), and who the Euthyna Feed
+shows its posts to (see [listening.md](listening.md)). It prints how many
+were given, never what they are.
 
 The workflow's logs are public. Its steps print states and the public address,
 and `az` runs with `--output none` so the app's configuration isn't printed.

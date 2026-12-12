@@ -1,8 +1,7 @@
 using System.Text.Json;
-using Azure.Core;
-using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
+using Social.Storage;
 
 namespace Social.Posting;
 
@@ -129,74 +128,10 @@ public sealed class PostgresOutboxStore(NpgsqlDataSource database) : IOutboxStor
 {
     private static readonly JsonSerializerOptions Json = JsonSerializerOptions.Web;
 
-    // Any two numbers, the same in every copy of the service.
-    private const long SchemaLock = 7_203_511_001;
+    // Any number, the same in every copy of the service.
     private const long SenderLock = 7_203_511_002;
 
-    /// <summary>The schema's changes, in order. Each is applied once, and never edited afterwards.</summary>
-    private static readonly string[] Changes =
-    [
-        """
-        create table outbox_requests (
-            id uuid primary key,
-            state text not null,
-            account text not null,
-            outreach boolean not null,
-            fingerprint text not null,
-            url text,
-            created_at timestamptz not null,
-            done_at timestamptz,
-            doc jsonb not null
-        );
-        create index outbox_requests_state on outbox_requests (state);
-        create index outbox_requests_fingerprint on outbox_requests (fingerprint);
-        create index outbox_requests_url on outbox_requests (url) where url is not null;
-        """,
-    ];
-
-    /// <summary>
-    /// The data source for the service's database. It signs in as the managed
-    /// identity with an Entra token for a password, so there is no password to keep.
-    /// </summary>
-    public static NpgsqlDataSource Connect(DatabaseOptions options, TokenCredential credential)
-    {
-        if (options.ConnectionString.Length > 0)
-        {
-            return NpgsqlDataSource.Create(options.ConnectionString);
-        }
-        var builder = new NpgsqlDataSourceBuilder(new NpgsqlConnectionStringBuilder
-        {
-            Host = options.Host, Database = options.Name, Username = options.Username,
-            SslMode = SslMode.VerifyFull, MaxPoolSize = 10, Timeout = 15, CommandTimeout = 30,
-        }.ConnectionString);
-        var scope = new TokenRequestContext(["https://ossrdbms-aad.database.windows.net/.default"]);
-        builder.UsePasswordProvider(
-            _ => credential.GetToken(scope, default).Token,
-            async (_, cancellationToken) => (await credential.GetTokenAsync(scope, cancellationToken)).Token);
-        return builder.Build();
-    }
-
-    public async Task PrepareAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await Run(connection, $"select pg_advisory_xact_lock({SchemaLock})", cancellationToken);
-        await Run(connection, "create table if not exists social_schema (version int primary key, applied_at timestamptz not null default now())", cancellationToken);
-        await using var read = new NpgsqlCommand("select coalesce(max(version), 0) from social_schema", connection);
-        var applied = (int)(await read.ExecuteScalarAsync(cancellationToken))!;
-        for (var version = applied + 1; version <= Changes.Length; version++)
-        {
-            await Run(connection, Changes[version - 1], cancellationToken);
-            await Run(connection, $"insert into social_schema (version) values ({version})", cancellationToken);
-        }
-        await transaction.CommitAsync(cancellationToken);
-    }
-
-    private static async Task Run(NpgsqlConnection connection, string sql, CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
+    public Task PrepareAsync(CancellationToken cancellationToken) => PostgresSchema.PrepareAsync(database, cancellationToken);
 
     public async Task<IAsyncDisposable?> TakeTurnAsync(CancellationToken cancellationToken)
     {
