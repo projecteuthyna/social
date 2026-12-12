@@ -3,8 +3,30 @@ using Social.Storage;
 
 namespace Social.Listening;
 
-/// <summary>An account on the follow list.</summary>
-public sealed record Followed(string Did, string Handle, string? Name, DateTimeOffset AddedAt);
+/// <summary>An account on the follow list. <paramref name="Kind"/> is one of <see cref="AccountKinds.All"/>.</summary>
+public sealed record Followed(string Did, string Handle, string? Name, DateTimeOffset AddedAt, string Kind = AccountKinds.Other);
+
+/// <summary>
+/// What kind of account a followed account is. The kind decides whether the
+/// scoring applies: a member of Congress or one of its committees is on the
+/// feed for who it is, whatever a post of its says, and every other kind is
+/// there for what its posts say.
+/// </summary>
+public static class AccountKinds
+{
+    public const string Member = "member";
+    public const string Committee = "committee";
+    public const string News = "news";
+    public const string Organisation = "organisation";
+    public const string Other = "other";
+
+    public static readonly IReadOnlyList<string> All = [Member, Committee, News, Organisation, Other];
+
+    /// <summary>The kinds whose posts are always on the feed: nothing of theirs is left out, whatever its score.</summary>
+    public static readonly IReadOnlyList<string> AlwaysIn = [Member, Committee];
+
+    public static bool Scored(string kind) => !AlwaysIn.Contains(kind);
+}
 
 /// <summary>
 /// A post on the feed: a pointer, with no text. <paramref name="ActorDid"/> is
@@ -50,7 +72,7 @@ public sealed record Example(string PostUri, bool More, float[] Vector, DateTime
 
 /// <param name="Waiting">Posts on the feed with no score yet.</param>
 /// <param name="Scored">Posts on the feed with a score.</param>
-/// <param name="Below">Of those, the ones under the line.</param>
+/// <param name="Below">Of those, the ones under the line that an account of a scored kind put on the feed.</param>
 /// <param name="Unread">Posts with nothing to score: gone, or without words.</param>
 public sealed record ScoreCounts(long Waiting, long Scored, long Below, long Unread);
 
@@ -68,6 +90,9 @@ public interface IListeningStore
     /// <summary>Adds accounts, and returns the ones that weren't already there.</summary>
     Task<IReadOnlyList<Followed>> FollowAsync(IReadOnlyCollection<Followed> accounts, CancellationToken cancellationToken);
 
+    /// <summary>Sets the kind of accounts on the list. Returns the ones that were there.</summary>
+    Task<IReadOnlyList<Followed>> SetKindAsync(IReadOnlyCollection<string> dids, string kind, CancellationToken cancellationToken);
+
     /// <summary>Takes accounts off, with what they put on the feed. Returns the ones that were there.</summary>
     Task<IReadOnlyList<string>> UnfollowAsync(IReadOnlyCollection<string> dids, CancellationToken cancellationToken);
 
@@ -80,7 +105,8 @@ public interface IListeningStore
 
     /// <summary>
     /// Entries newest first, starting after the one at (<paramref name="beforeUs"/>, <paramref name="beforeId"/>) when given.
-    /// With <paramref name="below"/>, only the posts scored under it; with <paramref name="atLeast"/>, only those scored at or over it.
+    /// With <paramref name="below"/>, only the posts scored under it that an account of a scored kind put there: what
+    /// the scoring would leave out. With <paramref name="atLeast"/>, only the posts it would keep: the rest of the scored ones.
     /// </summary>
     Task<IReadOnlyList<FeedEntry>> PageAsync(
         int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null);
@@ -164,6 +190,23 @@ public sealed class InMemoryListeningStore : IListeningStore
         }
     }
 
+    public Task<IReadOnlyList<Followed>> SetKindAsync(IReadOnlyCollection<string> dids, string kind, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            var changed = new List<Followed>();
+            foreach (var did in dids.Distinct().Where(follows.ContainsKey))
+            {
+                changed.Add(follows[did] = follows[did] with { Kind = kind });
+            }
+            return Task.FromResult<IReadOnlyList<Followed>>(changed);
+        }
+    }
+
+    private bool LeftOut(FeedEntry entry, float line) =>
+        scores.GetValueOrDefault(entry.PostUri)?.Score is { } score && score < line
+        && AccountKinds.Scored(follows.GetValueOrDefault(entry.ActorDid)?.Kind ?? AccountKinds.Other);
+
     public Task<IReadOnlyList<string>> UnfollowAsync(IReadOnlyCollection<string> dids, CancellationToken cancellationToken)
     {
         lock (gate)
@@ -211,8 +254,8 @@ public sealed class InMemoryListeningStore : IListeningStore
         lock (gate)
         {
             return Task.FromResult<IReadOnlyList<FeedEntry>>([.. entries
-                .Where(e => below is not { } line || (scores.GetValueOrDefault(e.PostUri)?.Score is { } score && score < line))
-                .Where(e => atLeast is not { } line || (scores.GetValueOrDefault(e.PostUri)?.Score is { } score && score >= line))
+                .Where(e => below is not { } line || LeftOut(e, line))
+                .Where(e => atLeast is not { } line || (scores.GetValueOrDefault(e.PostUri)?.Score is not null && !LeftOut(e, line)))
                 .Where(e => beforeUs is not { } us || e.AtUs < us || (e.AtUs == us && e.Id < (beforeId ?? long.MaxValue)))
                 .OrderByDescending(e => e.AtUs).ThenByDescending(e => e.Id).Take(limit)]);
         }
@@ -308,7 +351,7 @@ public sealed class InMemoryListeningStore : IListeningStore
             var found = entries.Select(e => scores.GetValueOrDefault(e.PostUri)).ToList();
             return Task.FromResult(new ScoreCounts(
                 found.Count(s => s is null), found.Count(s => s?.Score is not null),
-                found.Count(s => s?.Score < line), found.Count(s => s is { Score: null })));
+                entries.Count(e => LeftOut(e, line)), found.Count(s => s is { Score: null })));
         }
     }
 
@@ -370,7 +413,7 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
 
     public async Task<IReadOnlyList<Followed>> FollowsAsync(CancellationToken cancellationToken)
     {
-        await using var command = database.CreateCommand("select did, handle, name, added_at from follow_list order by lower(handle)");
+        await using var command = database.CreateCommand("select did, handle, name, added_at, kind from follow_list order by lower(handle)");
         return await ReadFollowsAsync(command, cancellationToken);
     }
 
@@ -382,15 +425,29 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
         }
         await using var command = database.CreateCommand(
             """
-            insert into follow_list (did, handle, name, added_at)
-            select * from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[])
+            insert into follow_list (did, handle, name, added_at, kind)
+            select * from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::text[])
             on conflict (did) do nothing
-            returning did, handle, name, added_at
+            returning did, handle, name, added_at, kind
             """);
         command.Parameters.AddWithValue(accounts.Select(a => a.Did).ToArray());
         command.Parameters.AddWithValue(accounts.Select(a => a.Handle).ToArray());
         command.Parameters.AddWithValue(accounts.Select(a => a.Name).ToArray());
         command.Parameters.AddWithValue(accounts.Select(a => a.AddedAt.UtcDateTime).ToArray());
+        command.Parameters.AddWithValue(accounts.Select(a => a.Kind).ToArray());
+        return await ReadFollowsAsync(command, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<Followed>> SetKindAsync(IReadOnlyCollection<string> dids, string kind, CancellationToken cancellationToken)
+    {
+        if (dids.Count == 0)
+        {
+            return [];
+        }
+        await using var command = database.CreateCommand(
+            "update follow_list set kind = $2 where did = any($1) returning did, handle, name, added_at, kind");
+        command.Parameters.AddWithValue(dids.ToArray());
+        command.Parameters.AddWithValue(kind);
         return await ReadFollowsAsync(command, cancellationToken);
     }
 
@@ -402,7 +459,7 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
         {
             found.Add(new Followed(
                 reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
-                new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero)));
+                new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero), reader.GetString(4)));
         }
         return found;
     }
@@ -467,8 +524,11 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
             """
             select e.id, e.post_uri, e.post_did, e.actor_did, e.repost_uri, e.at_us from feed_entries e
             where ($1::bigint is null or (e.at_us, e.id) < ($1, $2))
-              and ($4::real is null or exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score < $4))
-              and ($5::real is null or exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score >= $5))
+              and ($4::real is null or (
+                    exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score < $4)
+                    and not exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($6))))
+              and ($5::real is null or exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score is not null
+                    and (p.score >= $5 or exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($6)))))
             order by e.at_us desc, e.id desc limit $3
             """);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)beforeUs ?? DBNull.Value });
@@ -476,6 +536,7 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
         command.Parameters.AddWithValue(limit);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)below ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)atLeast ?? DBNull.Value });
+        command.Parameters.AddWithValue(AccountKinds.AlwaysIn.ToArray());
         var found = new List<FeedEntry>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -625,10 +686,12 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
         await using var command = database.CreateCommand(
             """
             select count(*) filter (where p.post_uri is null), count(*) filter (where p.score is not null),
-                   count(*) filter (where p.score < $1), count(*) filter (where p.post_uri is not null and p.score is null)
+                   count(*) filter (where p.score < $1 and not exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($2))),
+                   count(*) filter (where p.post_uri is not null and p.score is null)
             from feed_entries e left join post_scores p on p.post_uri = e.post_uri
             """);
         command.Parameters.AddWithValue(line);
+        command.Parameters.AddWithValue(AccountKinds.AlwaysIn.ToArray());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
         return new ScoreCounts(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));

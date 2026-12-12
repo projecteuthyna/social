@@ -79,6 +79,9 @@ public static class PostgresSchema
             doc jsonb not null
         );
         """,
+        """
+        alter table follow_list add column kind text not null default 'other';
+        """,
     ];
 
     /// <summary>

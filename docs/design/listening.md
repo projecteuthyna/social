@@ -80,7 +80,8 @@ event.
 ## The follow list
 
 The follow list is a table in the service's database: an account's DID, its
-handle and name when it was added, and when. It is not our Bluesky account's
+handle and name when it was added, when, and its [kind](#which-accounts-it-applies-to).
+It is not our Bluesky account's
 follows. Adding to it follows nobody, the accounts aren't told, and nobody
 on Bluesky can read it.
 
@@ -90,11 +91,13 @@ on Bluesky can read it.
 | Is the feed working? | `feed_status` | `Social.Read` |
 | What would the scoring leave out, and why? | `scored_posts` | `Social.Read` |
 | Add these accounts | `add_to_follow_list` | `Social.Posts.Write` |
+| Say what kind of account these are | `set_account_kind` | `Social.Posts.Write` |
 | Take these accounts off | `remove_from_follow_list` | `Social.Posts.Write` |
 | Publish a feed, or rename it | `publish_feed` | `Social.Posts.Write` |
 | Say what the feed is for | `set_feed_topic` | `Social.Posts.Write` |
 
-`add_to_follow_list` takes up to 100 handles, profile URLs or DIDs, looks
+`add_to_follow_list` takes up to 100 handles, profile URLs or DIDs, and the
+kind they are, looks
 each up on Bluesky, and answers with the accounts added, the ones already
 there, and the names Bluesky doesn't know. The reader picks up a change to
 the list within 30 seconds; a call to either tool on this replica applies it
@@ -229,6 +232,31 @@ links or one account's habits would have to be written again for the next.
 So the scoring has one mechanism for every account, and it goes by examples,
 not rules.
 
+### Which accounts it applies to
+
+An account is followed for one of two reasons, and its kind says which.
+
+| Kind | Followed for | The scoring |
+|---|---|---|
+| `member`: a sitting member of Congress | Who it is. | Never leaves its posts out. |
+| `committee`: a committee or party caucus of Congress | Who it is. | Never leaves its posts out. |
+| `news` | What its posts say. | Applies. |
+| `organisation`: a party organisation, an advocacy group | What its posts say. | Applies. |
+| `other`: any account not sorted yet | What its posts say. | Applies. |
+
+That a post is a legislator's is not something the scoring could learn: it
+reads a post's words and never its author. So the kind decides first. What
+a member or a committee posts or reposts is on the feed whatever it scores,
+and is never on Euthyna Not.
+
+Every post is still scored, whoever put it on the feed, and a viewer's mark
+on any post is an example, in both directions. A mark means the post is on
+or off the feed's topic by what it says, so a member's post about a vote
+teaches the scoring as well as a news story about it does.
+
+`set_account_kind` changes the kind of accounts already on the list, and
+takes effect at once for the posts already on the feed.
+
 ### How a post is scored
 
 1. **The post's words become a vector.** An embedding model turns a text into
@@ -308,7 +336,8 @@ No request leaves the service to score a post, and there is no charge by use.
 ### Euthyna Not
 
 A second feed, served by the same service to the same viewers, of the posts
-scored under the line, newest first. It is how a person sees what the scoring
+scored under the line that an account the scoring applies to put on the
+feed, newest first. It is how a person sees what the scoring
 would leave out without reading scores: if the posts there are the noise, the
 scoring is working. A "Show more like this" on a post there is the correction
 for a post that shouldn't be: it makes the post an example of what belongs.
@@ -416,9 +445,9 @@ does against a viewer's own marks, which is what the agreement is for.
 ## Not built
 
 - Reading the archive through a tool. It is read from storage directly.
-- Filtering. Every post is on the feed whatever its score. Switching it on
-  for some accounts before others needs the accounts to be told apart, which
-  the follow list doesn't do.
+- Filtering. Every post is on the feed whatever its score.
+- The agreement by kind of account, and switching filtering on for one kind
+  before another.
 - Ranking.
 - Weighting recent marks over old ones, and taking back a mark made by
   mistake other than by making the opposite mark on the same post.
