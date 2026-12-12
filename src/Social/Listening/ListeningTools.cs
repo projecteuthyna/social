@@ -22,17 +22,21 @@ public sealed class ListeningReadTools(
         Name = "follow_list", Title = "The follow list",
         ReadOnly = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
     [Description(
-        "The Bluesky accounts whose posts make up the Euthyna Feed. The list is kept privately in this service: it " +
-        "is not who our account follows on Bluesky, and nobody on Bluesky can see it.")]
+        "The Bluesky accounts whose posts make up the Euthyna Feed, each with its kind. The list is kept privately " +
+        "in this service: it is not who our account follows on Bluesky, and nobody on Bluesky can see it. An " +
+        "account's kind says why it is followed: a member of Congress and a committee are on the feed for who they " +
+        "are, so the scoring never leaves their posts out (scored is false); news, organisation and other accounts " +
+        "are there for what their posts say, so the scoring applies to them. set_account_kind changes a kind.")]
     public Task<FollowListResult> FollowListAsync(CancellationToken cancellationToken = default) =>
         ListeningTools.Call(async () =>
         {
             var follows = await store.FollowsAsync(cancellationToken);
             return new FollowListResult(
                 [.. follows.Select(ListeningTools.View)], follows.Count,
+                new SortedDictionary<string, int>(follows.GroupBy(f => f.Kind).ToDictionary(g => g.Key, g => g.Count()), StringComparer.Ordinal),
                 follows.Count == 0
                     ? "The list is empty, so the feed is too. add_to_follow_list adds accounts."
-                    : "add_to_follow_list and remove_from_follow_list change the list.");
+                    : "add_to_follow_list and remove_from_follow_list change the list, and set_account_kind an account's kind.");
         });
 
     [McpServerTool(
@@ -132,7 +136,9 @@ public sealed class ListeningReadTools(
             };
             var page = await store.PageAsync(Math.Clamp(limit ?? 20, 1, 50), null, null, cancellationToken, below, atLeast);
             var scores = (await store.ScoresAsync([.. page.Select(e => e.PostUri)], cancellationToken)).ToDictionary(s => s.PostUri, StringComparer.Ordinal);
-            var handles = (await store.FollowsAsync(cancellationToken)).ToDictionary(f => f.Did, f => "@" + f.Handle, StringComparer.Ordinal);
+            var follows = await store.FollowsAsync(cancellationToken);
+            var handles = follows.ToDictionary(f => f.Did, f => "@" + f.Handle, StringComparer.Ordinal);
+            var kinds = follows.ToDictionary(f => f.Did, f => f.Kind, StringComparer.Ordinal);
             var posts = page.Select(e =>
             {
                 var score = scores.GetValueOrDefault(e.PostUri);
@@ -145,6 +151,7 @@ public sealed class ListeningReadTools(
                     {
                         null => "waiting",
                         { Score: null } => "nothing to score",
+                        _ when !AccountKinds.Scored(kinds.GetValueOrDefault(e.ActorDid, AccountKinds.Other)) => "always in",
                         { Score: var s } when s < line => "left out",
                         _ => "kept",
                     },
@@ -172,14 +179,21 @@ public sealed class ListeningWriteTools(
     [Description(
         "Adds Bluesky accounts to the follow list, so their posts appear on the Euthyna Feed from now on: their " +
         "posts, their reposts, and their replies to themselves and to other accounts on the list. Nothing is " +
-        "followed on Bluesky and the accounts aren't told. Posts from before an account was added don't appear.")]
+        "followed on Bluesky and the accounts aren't told. Posts from before an account was added don't appear. " +
+        "Give the accounts' kind, which says whether the scoring applies to them: follow_list explains the kinds.")]
     public Task<FollowChangeResult> AddAsync(
         [Description("The accounts, up to 100: each a handle like example.bsky.social, with or without @, a bsky.app profile URL, or a DID.")]
         string[] accounts,
+        [Description(
+            "What kind of account these are: \"member\" (a sitting member of Congress), \"committee\" (a committee or party " +
+            "caucus of Congress), \"news\", \"organisation\" or \"other\". \"other\" unless given. An account already on the " +
+            "list keeps the kind it has.")]
+        string? kind = null,
         CancellationToken cancellationToken = default) =>
         ListeningTools.Call(async () =>
         {
             var asked = ListeningTools.Asked(accounts, MostAtOnce);
+            var kindGiven = ListeningTools.Kind(kind ?? AccountKinds.Other);
             var found = new List<Followed>();
             var missing = new List<string>();
             foreach (var batch in asked.Chunk(25))
@@ -208,7 +222,7 @@ public sealed class ListeningWriteTools(
                         || string.Equals(p.Text("handle"), one, StringComparison.OrdinalIgnoreCase));
                     if (profile?.Text("did") is { } did && profile.Text("handle") is { } handle)
                     {
-                        found.Add(new Followed(did, handle, PostingTools.Given(profile.Text("displayName")), time.GetUtcNow()));
+                        found.Add(new Followed(did, handle, PostingTools.Given(profile.Text("displayName")), time.GetUtcNow(), kindGiven));
                     }
                     else
                     {
@@ -226,6 +240,39 @@ public sealed class ListeningWriteTools(
                 missing.Count > 0
                     ? "Bluesky has no account by the names under notFound: check their spelling with the person you're working with. The rest are on the list."
                     : "Their posts appear on the feed from now on.");
+        });
+
+    [McpServerTool(
+        Name = "set_account_kind", Title = "Set the kind of followed accounts",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
+    [Description(
+        "Says what kind of account some accounts on the follow list are, which decides whether the scoring applies " +
+        "to them. A \"member\" (a sitting member of Congress) and a \"committee\" (a committee or party caucus of " +
+        "Congress) are followed for who they are: their posts are never left out, whatever they score. \"news\", " +
+        "\"organisation\" and \"other\" accounts are followed for what their posts say: the scoring applies. The " +
+        "change takes effect at once, for posts already on the feed too.")]
+    public Task<FollowChangeResult> SetKindAsync(
+        [Description("The accounts, up to 100: each a handle, a bsky.app profile URL, or a DID, as follow_list gives them.")]
+        string[] accounts,
+        [Description("\"member\", \"committee\", \"news\", \"organisation\" or \"other\".")] string kind,
+        CancellationToken cancellationToken = default) =>
+        ListeningTools.Call(async () =>
+        {
+            var asked = ListeningTools.Asked(accounts, MostAtOnce);
+            var kindGiven = ListeningTools.Kind(kind);
+            var follows = await store.FollowsAsync(cancellationToken);
+            var matched = asked
+                .Select(one => follows.FirstOrDefault(f => f.Did == one || string.Equals(f.Handle, one, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            var missing = asked.Where((_, i) => matched[i] is null).ToList();
+            var changed = await store.SetKindAsync([.. matched.Where(m => m is not null).Select(m => m!.Did).Distinct()], kindGiven, cancellationToken);
+            return new FollowChangeResult(
+                [.. changed.OrderBy(c => c.Handle, StringComparer.OrdinalIgnoreCase).Select(ListeningTools.View)], [], missing, follows.Count,
+                missing.Count > 0
+                    ? "The names under notFound aren't on the list, so they have no kind. follow_list shows who is. The rest are set."
+                    : AccountKinds.Scored(kindGiven)
+                        ? "They are set. The scoring applies to their posts."
+                        : "They are set. Their posts are always on the feed, whatever they score.");
         });
 
     [McpServerTool(
@@ -348,7 +395,13 @@ public sealed class ListeningWriteTools(
 public static class ListeningTools
 {
     internal static FollowedView View(Followed followed) => new(
-        "@" + followed.Handle, followed.Name, $"https://bsky.app/profile/{followed.Handle}", followed.Did, followed.AddedAt);
+        "@" + followed.Handle, followed.Name, $"https://bsky.app/profile/{followed.Handle}", followed.Did, followed.AddedAt,
+        followed.Kind, AccountKinds.Scored(followed.Kind));
+
+    internal static string Kind(string? given) =>
+        (given ?? "").Trim().ToLowerInvariant() is var kind && AccountKinds.All.Contains(kind)
+            ? kind
+            : throw new CheckProblem("kind is \"member\", \"committee\", \"news\", \"organisation\" or \"other\".");
 
     internal static NearView View(Near near) => new(
         near.PostUri is { } post ? PostUrl(post) : null, near.TopicLine, Math.Round(near.Similarity, 3));
@@ -440,9 +493,12 @@ public static class ListeningTools
     }
 }
 
-public sealed record FollowedView(string Handle, string? Name, string Url, string Did, DateTimeOffset AddedAt);
+/// <param name="Kind">"member", "committee", "news", "organisation" or "other".</param>
+/// <param name="Scored">Whether the scoring applies to the account's posts. False for a member or a committee: their posts are always on the feed.</param>
+public sealed record FollowedView(string Handle, string? Name, string Url, string Did, DateTimeOffset AddedAt, string Kind, bool Scored);
 
-public sealed record FollowListResult(IReadOnlyList<FollowedView> Accounts, int Count, string Next);
+/// <param name="ByKind">How many accounts of each kind are on the list.</param>
+public sealed record FollowListResult(IReadOnlyList<FollowedView> Accounts, int Count, IReadOnlyDictionary<string, int> ByKind, string Next);
 
 /// <param name="Accounts">The accounts added, or removed.</param>
 public sealed record FollowChangeResult(
@@ -488,7 +544,7 @@ public sealed record AgreementView(int MarkedLess, int LessLeftOut, int MarkedMo
 /// <param name="Filtering">"off": every post is on the feed whatever its score.</param>
 /// <param name="Waiting">Posts on the feed not scored yet.</param>
 /// <param name="Scored">Posts on the feed with a score.</param>
-/// <param name="WouldLeaveOut">Of those, the ones scored under the line: what Euthyna Not shows.</param>
+/// <param name="WouldLeaveOut">Of those, the ones scored under the line from accounts the scoring applies to: what Euthyna Not shows.</param>
 /// <param name="NothingToScore">Posts with no words to read, or gone from Bluesky.</param>
 /// <param name="Rescoring">Whether posts are still being scored again after the topic changed.</param>
 public sealed record ScoringStatus(
@@ -505,7 +561,10 @@ public sealed record NearView(string? Post, string? TopicLine, double Similarity
 
 /// <param name="By">The account on the follow list that put the post on the feed.</param>
 /// <param name="Reposted">Whether that account reposted it; otherwise it wrote it.</param>
-/// <param name="Verdict">"left out", "kept", "waiting" for a post not scored yet, or "nothing to score".</param>
+/// <param name="Verdict">
+/// "left out", "kept", "always in" for a post an account of a kind the scoring doesn't apply to put on the feed,
+/// "waiting" for a post not scored yet, or "nothing to score".
+/// </param>
 public sealed record ScoredPost(
     string Url, string By, bool Reposted, DateTimeOffset At, double? Score, string Verdict,
     IReadOnlyList<NearView> ClosestBelonging, IReadOnlyList<NearView> ClosestNotBelonging);

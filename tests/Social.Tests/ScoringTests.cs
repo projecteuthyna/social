@@ -429,6 +429,41 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
     }
 
     [Fact]
+    public async Task A_members_posts_are_always_in_whatever_they_score_and_their_marks_still_teach_the_scoring()
+    {
+        await using var client = await Connect();
+        var added = await Call(client, "add_to_follow_list", new { accounts = new[] { "@rep.example.com" }, kind = "Member" });
+        var match = await Posted("s9-match", Match, 1);
+        await Score();
+
+        Assert.Equal("member", added.GetProperty("accounts")[0].GetProperty("kind").GetString());
+        Assert.False(added.GetProperty("accounts")[0].GetProperty("scored").GetBoolean());
+        Assert.True((await Store.ScoresAsync([match], Ct)).Single().Score < 0);
+        Assert.Empty(await Skeleton(NotFeed));
+        Assert.Equal([match], await Skeleton(OurFeed));
+        var listed = await Call(client, "scored_posts", new { which = "all" });
+        Assert.Equal("always in", listed.GetProperty("posts")[0].GetProperty("verdict").GetString());
+        Assert.Equal(0, (await Call(client, "feed_status")).GetProperty("scoring").GetProperty("wouldLeaveOut").GetInt64());
+
+        // A mark on a member's post is an example like any other.
+        await Signal(match, "requestLess");
+        await Scorer.RefreshAsync(Ct);
+        Assert.Equal([(match, false)], Scorer.Examples.Select(e => (e.PostUri, e.More)));
+
+        var set = await Call(client, "set_account_kind", new { accounts = new[] { "rep.example.com", "@nobody.example.com" }, kind = "news" });
+        Assert.Equal(["@rep.example.com"], set.GetProperty("accounts").EnumerateArray().Select(a => a.GetProperty("handle").GetString()));
+        Assert.True(set.GetProperty("accounts")[0].GetProperty("scored").GetBoolean());
+        Assert.Equal(["nobody.example.com"], set.GetProperty("notFound").EnumerateArray().Select(a => a.GetString()));
+        Assert.Equal([match], await Skeleton(NotFeed));
+        var list = await Call(client, "follow_list");
+        Assert.Equal(1, list.GetProperty("byKind").GetProperty("news").GetInt32());
+
+        var wrong = await CallRaw(client, "set_account_kind", new { accounts = new[] { "rep.example.com" }, kind = "senator" });
+        Assert.True(wrong.IsError);
+        Assert.Contains("organisation", Said(wrong));
+    }
+
+    [Fact]
     public async Task Setting_the_topic_scores_the_posts_again_and_is_kept()
     {
         await Follow();

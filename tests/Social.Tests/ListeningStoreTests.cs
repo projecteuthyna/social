@@ -177,6 +177,32 @@ public abstract class ListeningStoreTests
     }
 
     [Fact]
+    public async Task An_account_has_a_kind_and_the_posts_of_a_member_or_a_committee_are_never_among_those_left_out()
+    {
+        Needs();
+        await Store.FollowAsync([Account(Events.Rep) with { Kind = AccountKinds.Member }, Account(Events.Reporter)], Ct);
+        await Store.AddAsync(Entry(Events.Rep, "own", 100), Ct);
+        await Store.AddAsync(Entry(Events.Reporter, "story", 200), Ct);
+        await Store.AddAsync(Entry(Events.Stranger, "reposted", 300, Events.Rep, $"at://{Events.Rep}/app.bsky.feed.repost/r1"), Ct);
+        string[] uris = [Events.PostUri(Events.Rep, "own"), Events.PostUri(Events.Reporter, "story"), Events.PostUri(Events.Stranger, "reposted")];
+        await Store.ScoreAsync([.. uris.Select(u => Score(u, -0.5f))], Ct);
+
+        Assert.Equal([AccountKinds.Other, AccountKinds.Member], (await Store.FollowsAsync(Ct)).OrderBy(f => f.Did).Select(f => f.Kind).Reverse());
+        Assert.Equal([uris[1]], (await Store.PageAsync(5, null, null, Ct, below: 0)).Select(e => e.PostUri));
+        // What a member wrote or reposted is kept, however it scored.
+        Assert.Equal([uris[2], uris[0]], (await Store.PageAsync(5, null, null, Ct, atLeast: 0)).Select(e => e.PostUri));
+        Assert.Equal(new ScoreCounts(0, 3, 1, 0), await Store.ScoreCountsAsync(0, Ct));
+
+        var changed = await Store.SetKindAsync([Events.Rep, Events.Reporter, Events.Stranger], AccountKinds.News, Ct);
+        await Store.SetKindAsync([Events.Reporter], AccountKinds.Committee, Ct);
+
+        Assert.Equal([Events.Rep, Events.Reporter], changed.Select(c => c.Did).Order());
+        Assert.All(changed, c => Assert.Equal(AccountKinds.News, c.Kind));
+        Assert.Equal([uris[2], uris[0]], (await Store.PageAsync(5, null, null, Ct, below: 0)).Select(e => e.PostUri));
+        Assert.Equal([uris[1]], (await Store.PageAsync(5, null, null, Ct, atLeast: 0)).Select(e => e.PostUri));
+    }
+
+    [Fact]
     public async Task The_examples_are_the_scored_posts_viewers_marked_and_what_was_chosen_from_the_menu_decides()
     {
         Needs();

@@ -79,7 +79,9 @@ public static class ServerIdentity
         to examples of what belongs and of what doesn't. The examples are the feed's topic, plain sentences
         that set_feed_topic sets, and the posts viewers marked: "Show less like this" says a post doesn't
         belong, and "Show more like this", a like, a repost, a reply, a quote or a share says it does.
-        Nothing is left out of the feed yet. The posts the scoring would leave out are shown on a second
+        An account on the follow list has a kind, which set_account_kind sets: a member of Congress and a
+        committee are followed for who they are, so their posts are never left out, and the scoring applies
+        to the rest. Nothing is left out of the feed yet. The posts the scoring would leave out are shown on a second
         feed, Euthyna Not, which publish_feed publishes with feed "not", and scored_posts lists them with
         the examples each score came from. feed_status says how often the scoring agrees with the viewers'
         own marks: that is how to judge, with the person you're working with, whether it is good enough to
