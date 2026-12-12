@@ -163,12 +163,16 @@ the service in batches. The service keeps every one:
 | `interactionSeen` | Had the post on screen. |
 | `clickthroughItem`, `clickthroughAuthor`, `clickthroughReposter`, `clickthroughEmbed` | Opened the post, its author, the account that reposted it, or what it embeds. |
 | `interactionLike`, `interactionRepost`, `interactionReply`, `interactionQuote`, `interactionShare` | Liked, reposted, replied to, quoted or shared the post. |
+| `interactionFollow` | Followed the post's author. |
+| `interactionUnspecced` | Did something the app defines for itself. |
 
 Bluesky can add events. Any event named the way these are is kept under its
 name, so a new one isn't lost before the service knows what it means.
 
 For each signal the service keeps the viewer's DID, the post's address, the
-event, and the time the service received it.
+event, where the app says it happened (in the feed, or in a thread opened
+from it), and the time the service received it. The app can attach a payload
+to an event; that isn't kept.
 
 - A signal is kept only from a viewer the feed shows posts to, checked the
   same way: a token the viewer's account signed, for this service and for
@@ -179,6 +183,7 @@ event, and the time the service received it.
 - A signal outlives the post's seven days on the feed, and the account's
   place on the follow list: it is about the post, not the feed. Nothing
   deletes a signal.
+- A batch that names a feed other than this one is not kept.
 - A batch over 256 KB is refused.
 
 The signals are a record of what named people looked at and did. They stay
@@ -244,7 +249,8 @@ Not checked until it is deployed: writing to the blob container with the
 managed identity, and the feed as the Bluesky app draws it.
 
 Signals are tested against made-up requests in the shape of Bluesky's
-`sendInteractions` schema. Not checked until deployed: that the app
+[`sendInteractions`](https://docs.bsky.app/docs/api/app-bsky-feed-send-interactions)
+schema. Not checked until deployed: that the app
 shows the two menu items on this feed, which events it sends, and that its
 requests reach the service signed as the tests assume.
 

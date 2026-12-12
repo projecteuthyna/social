@@ -60,6 +60,7 @@ public static class PostgresSchema
             viewer_did text not null,
             post_uri text not null,
             event text not null,
+            view text,
             at timestamptz not null
         );
         create index feed_signals_post on feed_signals (post_uri);

@@ -92,14 +92,14 @@ public abstract class ListeningStoreTests
 
         Assert.Empty(await Store.SignalCountsAsync(Ct));
         await Store.SignalAsync([], Ct);
-        await Store.SignalAsync([new("did:plc:viewer", first, "interactionSeen", at), new("did:plc:viewer", second, "interactionSeen", at)], Ct);
-        await Store.SignalAsync([new("did:plc:another", first, "requestMore", at)], Ct);
+        await Store.SignalAsync([new("did:plc:viewer", first, "interactionSeen", "feed", at), new("did:plc:viewer", second, "interactionSeen", "feed", at)], Ct);
+        await Store.SignalAsync([new("did:plc:another", first, "requestMore", null, at)], Ct);
         // Seen again, and a change of mind: each is kept, and nothing is replaced.
         await Store.SignalAsync(
             [
-                new("did:plc:viewer", first, "interactionSeen", at.AddMinutes(1)),
-                new("did:plc:viewer", first, "requestMore", at.AddMinutes(1)),
-                new("did:plc:viewer", first, "requestLess", at.AddMinutes(2)),
+                new("did:plc:viewer", first, "interactionSeen", "feed", at.AddMinutes(1)),
+                new("did:plc:viewer", first, "requestMore", "feed", at.AddMinutes(1)),
+                new("did:plc:viewer", first, "requestLess", "feed", at.AddMinutes(2)),
             ], Ct);
 
         Assert.Equal(

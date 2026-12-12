@@ -238,13 +238,23 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
         return await factory.CreateClient().SendAsync(request, Ct);
     }
 
-    private static string Interactions(params (string Post, string Event)[] sent) => new JsonObject
+    private static string Interactions(params (string Post, string Event)[] sent) => Interactions(OurFeed, sent);
+
+    private static string Interactions(string? feed, params (string Post, string Event)[] sent)
     {
-        ["interactions"] = new JsonArray([.. sent.Select(s => (JsonNode)new JsonObject
+        var body = new JsonObject
         {
-            ["item"] = s.Post, ["event"] = "app.bsky.feed.defs#" + s.Event, ["feedContext"] = "made-up",
-        })]),
-    }.ToJsonString();
+            ["interactions"] = new JsonArray([.. sent.Select(s => (JsonNode)new JsonObject
+            {
+                ["item"] = s.Post, ["event"] = "app.bsky.feed.defs#" + s.Event, ["feedContext"] = "made-up", ["viewContext"] = "feed",
+            })]),
+        };
+        if (feed is not null)
+        {
+            body["feed"] = feed;
+        }
+        return body.ToJsonString();
+    }
 
     /// <summary>The signals feed_status counts, as "event count" in the order of the events' names.</summary>
     private async Task<string[]> Signals()
@@ -268,6 +278,7 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
             (Events.PostUri(Events.Rep, "p4"), "interactionSeen"),
             (Events.PostUri(Events.Rep, "p5"), "interactionLike"),
             (Events.PostUri(Events.Rep, "p5"), "clickthroughItem"),
+            (Events.PostUri(Events.Rep, "p5"), "interactionFollow"),
             (Events.PostUri(Events.Rep, "p5"), "anEventBlueskyAddsLater"),
             (Events.PostUri(Events.Rep, "p5"), "not an event"),
             ("https://example.com/not-a-post", "requestMore")));
@@ -275,13 +286,15 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("{}", await response.Content.ReadAsStringAsync(Ct));
         Assert.Equal(
-            ["anEventBlueskyAddsLater 1", "clickthroughItem 1", "interactionLike 1", "interactionSeen 1", "requestLess 2", "requestMore 1"],
+            ["anEventBlueskyAddsLater 1", "clickthroughItem 1", "interactionFollow 1", "interactionLike 1", "interactionSeen 1", "requestLess 2", "requestMore 1"],
             await Signals());
 
-        // A change of mind is one more signal: the earlier one stays.
-        await Send(token, Interactions((Events.PostUri(Events.Rep, "p2"), "requestMore"), (Events.PostUri(Events.Rep, "p4"), "interactionSeen")));
+        // A change of mind is one more signal: the earlier one stays. The feed needn't be named.
+        await Send(token, Interactions(null, (Events.PostUri(Events.Rep, "p2"), "requestMore"), (Events.PostUri(Events.Rep, "p4"), "interactionSeen")));
+        // Signals for some other feed aren't ours.
+        await Send(token, Interactions("at://did:plc:someone/app.bsky.feed.generator/other", (Events.PostUri(Events.Rep, "p2"), "requestMore")));
         Assert.Equal(
-            ["anEventBlueskyAddsLater 1", "clickthroughItem 1", "interactionLike 1", "interactionSeen 2", "requestLess 2", "requestMore 2"],
+            ["anEventBlueskyAddsLater 1", "clickthroughItem 1", "interactionFollow 1", "interactionLike 1", "interactionSeen 2", "requestLess 2", "requestMore 2"],
             await Signals());
     }
 

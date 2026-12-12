@@ -16,9 +16,10 @@ public sealed record FeedEntry(long Id, string PostUri, string PostDid, string A
 /// <summary>
 /// One thing a viewer of the feed did with a post, as Bluesky's app reported
 /// it: asked for more like it or less, saw it, opened it, liked it and so on.
-/// <paramref name="Event"/> is Bluesky's name for it, such as requestMore.
+/// <paramref name="Event"/> is Bluesky's name for it, such as requestMore, and
+/// <paramref name="View"/> is where the app says it happened, feed or thread, when it says.
 /// </summary>
-public sealed record FeedSignal(string ViewerDid, string PostUri, string Event, DateTimeOffset At);
+public sealed record FeedSignal(string ViewerDid, string PostUri, string Event, string? View, DateTimeOffset At);
 
 /// <summary>
 /// What listening keeps: the follow list, the feed's entries, the viewers'
@@ -345,12 +346,13 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
         }
         await using var command = database.CreateCommand(
             """
-            insert into feed_signals (viewer_did, post_uri, event, at)
-            select * from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[])
+            insert into feed_signals (viewer_did, post_uri, event, view, at)
+            select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::timestamptz[])
             """);
         command.Parameters.AddWithValue(signals.Select(s => s.ViewerDid).ToArray());
         command.Parameters.AddWithValue(signals.Select(s => s.PostUri).ToArray());
         command.Parameters.AddWithValue(signals.Select(s => s.Event).ToArray());
+        command.Parameters.AddWithValue(signals.Select(s => s.View).ToArray());
         command.Parameters.AddWithValue(signals.Select(s => s.At.UtcDateTime).ToArray());
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

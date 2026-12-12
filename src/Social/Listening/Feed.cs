@@ -114,12 +114,14 @@ public sealed class Feed(
     /// Keeps what the app reports a viewer did with posts: "show more like
     /// this" and "show less like this", and which posts were seen, opened,
     /// liked, reposted, replied to, quoted and shared. Bluesky can add events,
-    /// so any event named the way its own are is kept. Returns how many were.
+    /// so any event named the way its own are is kept. A batch that names
+    /// another feed is not ours to keep. Returns how many were kept.
     /// </summary>
     public async Task<int> SignalAsync(string viewerDid, JsonNode? body, CancellationToken cancellationToken)
     {
         var signals = new List<FeedSignal>();
-        if (body is JsonObject sent && sent["interactions"] is JsonArray interactions)
+        if (body is JsonObject sent && sent["interactions"] is JsonArray interactions
+            && (sent["feed"] is null || sent.Text("feed") == Uri))
         {
             foreach (var interaction in interactions)
             {
@@ -128,7 +130,10 @@ public sealed class Feed(
                     && interaction.Text("item") is { Length: <= MaxPostUri } post
                     && post.StartsWith("at://did:", StringComparison.Ordinal) && post.Contains("/app.bsky.feed.post/", StringComparison.Ordinal))
                 {
-                    signals.Add(new FeedSignal(viewerDid, post, happened, time.GetUtcNow()));
+                    var view = interaction.Text("viewContext") is { Length: > 0 and <= MaxEvent } where && where.All(char.IsAsciiLetterOrDigit)
+                        ? where
+                        : null;
+                    signals.Add(new FeedSignal(viewerDid, post, happened, view, time.GetUtcNow()));
                 }
             }
         }
