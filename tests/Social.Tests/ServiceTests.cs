@@ -11,7 +11,7 @@ public sealed class ServiceTests(ServiceTests.Factory factory) : IClassFixture<S
     public sealed class Factory : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder) =>
-            builder.UseSetting("VERSION", "test-sha").UseSetting("Posting:Database:Host", "");
+            builder.UseSetting("VERSION", "test-sha").UseSetting("Posting:Database:Host", "").UseSetting("Listening:Enabled", "false");
     }
 
     private sealed record Health(string Status, string Version);

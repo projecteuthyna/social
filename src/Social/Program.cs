@@ -4,11 +4,14 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using Social.Commissioning;
+using Npgsql;
 using Social.Images;
+using Social.Listening;
 using Social.Mcp;
 using Social.Posting;
 using Social.Posting.Platforms;
 using Social.Record;
+using Social.Storage;
 
 var builder = WebApplication.CreateBuilder(args);
 var version = builder.Configuration["VERSION"] ?? "dev";
@@ -86,18 +89,50 @@ foreach (var client in new[] { LinkCards.HttpClient, Bluesky.HttpClient, Faceboo
     .RemoveAllLoggers();
 }
 builder.Services.AddSingleton<ILinkCards, LinkCards>();
-builder.Services.AddSingleton<IPlatform, Bluesky>();
+builder.Services.AddSingleton<Bluesky>();
+builder.Services.AddSingleton<IPlatform>(services => services.GetRequiredService<Bluesky>());
 builder.Services.AddSingleton<IPlatform, Facebook>();
 builder.Services.AddSingleton<IPlatform, Threads>();
-builder.Services.AddSingleton<IOutboxStore>(services =>
+// The service's one database. With none configured, everything is kept in memory.
+builder.Services.AddSingleton(services =>
 {
     var database = services.GetRequiredService<IOptions<PostingOptions>>().Value.Database;
-    return database.Host.Length == 0 && database.ConnectionString.Length == 0
-        ? new InMemoryOutboxStore()
-        : new PostgresOutboxStore(PostgresOutboxStore.Connect(database, services.GetRequiredService<TokenCredential>()));
+    return new SocialDatabase(database.Host.Length == 0 && database.ConnectionString.Length == 0
+        ? null
+        : PostgresSchema.Connect(database, services.GetRequiredService<TokenCredential>()));
 });
+builder.Services.AddSingleton<IOutboxStore>(services =>
+    services.GetRequiredService<SocialDatabase>().Source is { } source ? new PostgresOutboxStore(source) : new InMemoryOutboxStore());
 builder.Services.AddSingleton<Outbox>();
 builder.Services.AddHostedService<Sender>();
+
+// Listening. One reader takes every post from Bluesky's Jetstream. All of
+// them go to the archive in blob storage, written as the managed identity;
+// the posts of the accounts on our follow list go on the Euthyna Feed, which
+// Bluesky reads from this service.
+builder.Services.Configure<ListeningOptions>(builder.Configuration.GetSection("Listening"));
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddHttpClient(DidKeys.HttpClient, http =>
+{
+    http.Timeout = TimeSpan.FromSeconds(10);
+    http.DefaultRequestHeaders.UserAgent.ParseAdd($"euthyna-social/{version} (+https://projecteuthyna.com)");
+});
+builder.Services.AddSingleton<IListeningStore>(services =>
+    services.GetRequiredService<SocialDatabase>().Source is { } source ? new PostgresListeningStore(source) : new InMemoryListeningStore());
+builder.Services.AddSingleton<IArchiveStore>(services =>
+    services.GetRequiredService<IOptions<ListeningOptions>>().Value.ArchiveContainer switch
+    {
+        null => new DiscardedArchive(),
+        { IsFile: true } folder => new FolderArchive(folder.LocalPath),
+        var container => new BlobArchive(container, services.GetRequiredService<TokenCredential>()),
+    });
+builder.Services.AddSingleton<ArchiveWriter>();
+builder.Services.AddSingleton<ListeningStatus>();
+builder.Services.AddSingleton<Listener>();
+builder.Services.AddSingleton<IDidKeys, DidKeys>();
+builder.Services.AddSingleton<FeedViewers>();
+builder.Services.AddSingleton<Feed>();
+builder.Services.AddHostedService<JetstreamReader>();
 
 // The MCP server: stateless, so any request can go to any replica.
 builder.Services.AddMcpAccess(builder.Configuration);
@@ -114,6 +149,8 @@ builder.Services
     .WithTools<OutboxReadTools>()
     .WithTools<CheckTools>()
     .WithTools<PostingTools>()
+    .WithTools<ListeningReadTools>()
+    .WithTools<ListeningWriteTools>()
     // The image tools' arguments are described by the API's own guidance.
     .WithRequestFilters(filters => filters.AddListToolsFilter(next => async (context, cancellationToken) =>
         await context.Services!.GetRequiredService<ImageGuidance>()
@@ -147,9 +184,13 @@ app.MapGet("/", () => new
     mcp = "/mcp",
 });
 app.MapGet("/healthz", () => new { status = "ok", version });
+app.MapFeed();
 app.MapMcpSignIn(app.Services.GetRequiredService<McpAccessOptions>());
 app.MapMcp("/mcp").RequireAuthorization(McpAccess.Policy);
 
 app.Run();
 
 public partial class Program;
+
+/// <summary>The service's Postgres database, or none: then everything is kept in memory.</summary>
+public sealed record SocialDatabase(NpgsqlDataSource? Source);

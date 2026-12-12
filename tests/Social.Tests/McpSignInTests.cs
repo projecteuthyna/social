@@ -26,7 +26,7 @@ public sealed class McpSignInTests(McpSignInTests.Factory factory) : IClassFixtu
         public FakeEntra Entra { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
-            => builder.ConfigureTestServices(services =>
+            => builder.UseSetting("Listening:Enabled", "false").ConfigureTestServices(services =>
                 services.AddHttpClient(McpSignIn.EntraClient).ConfigurePrimaryHttpMessageHandler(() => Entra));
     }
 

@@ -8,8 +8,8 @@ in resource group `rg-euthyna-social`, in `westus2`.
 | Log Analytics workspace `log-euthyna-social` | 30-day retention |
 | Container Apps environment `euthyna-social-env` | Logs to `log-euthyna-social` |
 | Container App `social` | External ingress on port 8080, at `social.whitewave-c5d00cd8.westus2.azurecontainerapps.io`. 0.25 vCPU, 0.5 GiB. Created with 0 to 1 replicas and a placeholder image; the deploy now sets exactly one replica, always on, and the service's image (see [design/service-and-deploy.md](design/service-and-deploy.md)). `mi-social` is attached, and its client ID is in the `AZURE_CLIENT_ID` environment variable. |
-| Postgres Flexible Server `euthyna-social-pg` | Postgres 17, B1ms, 32 GB. Entra sign-in only. The firewall admits Azure services. Database `social`, where the service keeps its outbox. |
-| Storage account `euthynasocial` | Shared keys disabled, no public blob access. Container `jetstream`, where a lifecycle rule deletes blobs 7 days after they are created. |
+| Postgres Flexible Server `euthyna-social-pg` | Postgres 17, B1ms, 32 GB. Entra sign-in only. The firewall admits Azure services. Database `social`, where the service keeps its outbox, the follow list and the feed's entries. |
+| Storage account `euthynasocial` | Shared keys disabled, no public blob access. Container `jetstream`, where the service writes the archive of posts (see [design/listening.md](design/listening.md)) and a lifecycle rule deletes blobs 7 days after they are created. |
 | Managed identity `mi-social` | For a running service |
 | Managed identity `mi-social-deploy` | For deploys from GitHub Actions |
 
@@ -93,5 +93,11 @@ Container App as settings, and skips any that isn't set.
 | `POSTING_SECRET_BLUESKY` | The name of the secret holding the Bluesky app password. |
 | `POSTING_SECRET_FACEBOOK` | The name of the secret holding the Facebook token. |
 | `POSTING_SECRET_THREADS` | The name of the secret holding the Threads token. |
+
+For the Euthyna Feed, one more, handed over the same way:
+
+| Variable | Value |
+|---|---|
+| `FEED_VIEWERS` | The Bluesky accounts the feed shows its posts to: handles or DIDs, separated by commas. Without it the feed shows nobody any posts. |
 
 Actions logs are kept for 7 days.
