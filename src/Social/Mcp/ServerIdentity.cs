@@ -71,10 +71,19 @@ public static class ServerIdentity
         remove_from_follow_list change it; change it when the person you're working with asks. feed_status
         says whether the feed is being kept up to date, and counts the signals the Bluesky app reports
         from its viewers: "Show more like this" and "Show less like this", and the posts they saw, opened,
-        liked, reposted, replied to, quoted and shared. The signals are kept, and change nothing on the
-        feed yet. publish_feed puts the feed's name and description on
+        liked, reposted, replied to, quoted and shared. publish_feed puts a feed's name and description on
         our Bluesky profile, which is public: call it only with words the person you're working with has
         said yes to.
+
+        Scoring: every post on the feed is scored for whether it belongs there, by how close its words are
+        to examples of what belongs and of what doesn't. The examples are the feed's topic, plain sentences
+        that set_feed_topic sets, and the posts viewers marked: "Show less like this" says a post doesn't
+        belong, and "Show more like this", a like, a repost, a reply, a quote or a share says it does.
+        Nothing is left out of the feed yet. The posts the scoring would leave out are shown on a second
+        feed, Euthyna Not, which publish_feed publishes with feed "not", and scored_posts lists them with
+        the examples each score came from. feed_status says how often the scoring agrees with the viewers'
+        own marks: that is how to judge, with the person you're working with, whether it is good enough to
+        filter with.
         """;
 
     public static Implementation Implementation(string version) => new()

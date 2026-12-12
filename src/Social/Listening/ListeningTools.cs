@@ -15,7 +15,7 @@ namespace Social.Listening;
 [McpServerToolType]
 [Authorize(Roles = McpRoles.Read)]
 public sealed class ListeningReadTools(
-    IListeningStore store, Feed feed, FeedViewers viewers, ListeningStatus status,
+    IListeningStore store, Feed feed, FeedViewers viewers, ListeningStatus status, Scorer scorer,
     IOptions<ListeningOptions> options, TimeProvider time)
 {
     [McpServerTool(
@@ -44,7 +44,11 @@ public sealed class ListeningReadTools(
         "feed, whether the feed is published on Bluesky and points at this service, and how many signals the " +
         "Bluesky app has reported from its viewers, by event: requestMore and requestLess are \"Show more like " +
         "this\" and \"Show less like this\", and the rest are posts seen, opened, liked, reposted, replied to, " +
-        "quoted and shared.")]
+        "quoted and shared. Under scoring: how many of the feed's posts have been scored for whether they belong " +
+        "and how many the scoring would leave out, what the feed is for in words (set_feed_topic changes it), how " +
+        "many posts viewers' signals have made examples, and how often the scoring agrees with those viewers. " +
+        "Nothing is left out of the feed: the posts the scoring would leave out are shown on a second feed, " +
+        "Euthyna Not, reported under notFeed.")]
     public Task<FeedStatusResult> FeedStatusAsync(CancellationToken cancellationToken = default) =>
         ListeningTools.Call(async () =>
         {
@@ -64,9 +68,15 @@ public sealed class ListeningReadTools(
                 feed.Url, feed.Uri, published is not null, published?.Name, published?.Description, published?.ServiceDid,
                 published?.Online ?? false, published?.TakesSignals ?? false);
             var signals = await store.SignalCountsAsync(cancellationToken);
+            var notPublished = await feed.PublishedAsync(cancellationToken, not: true);
+            var notRecord = new FeedRecordStatus(
+                feed.NotUrl, feed.NotUri, notPublished is not null, notPublished?.Name, notPublished?.Description, notPublished?.ServiceDid,
+                notPublished?.Online ?? false, notPublished?.TakesSignals ?? false);
+            var scoring = await ListeningTools.ScoringAsync(scorer, store, cancellationToken);
             return new FeedStatusResult(
                 reader, archive, record, follows.Count, entries, viewers.Allowed.Count,
                 new SignalCounts(signals.Values.Sum(), new SortedDictionary<string, long>(signals.ToDictionary(), StringComparer.Ordinal)),
+                notRecord, scoring,
                 (reader, record) switch
             {
                 ({ Enabled: false }, _) => "Reading the stream is switched off in this copy of the service.",
@@ -79,8 +89,72 @@ public sealed class ListeningReadTools(
                     "signals, so the Bluesky app doesn't offer \"Show more like this\" and \"Show less like this\" on it " +
                     "and reports nothing viewers do. publish_feed with the name and description given here turns that " +
                     "on: ask the person you're working with first.",
-                _ => "The feed is being kept up to date.",
+                _ when !scoring.Ready => "The feed is being kept up to date. This copy of the service has no embedding model, so posts aren't scored.",
+                _ when !notRecord.Published =>
+                    "The feed is being kept up to date and its posts are being scored. Euthyna Not, the feed of the posts " +
+                    "the scoring would leave out, isn't published yet: publish_feed with feed \"not\" does that, once the " +
+                    "person you're working with has agreed its name and description. scored_posts lists the same posts here.",
+                _ => "The feed is being kept up to date and its posts are being scored. scored_posts lists what the scoring would leave out, and why.",
             });
+        });
+
+    [McpServerTool(
+        Name = "scored_posts", Title = "What the scoring makes of the feed's posts",
+        ReadOnly = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
+    [Description(
+        "The feed's newest posts with their scores, and for each the examples it was closest to. A post's score is " +
+        "how close its words are to the nearest examples of what belongs on the feed, less how close they are to " +
+        "the nearest examples of what doesn't; under the line (feed_status gives it) the scoring would leave the " +
+        "post out. An example is a line of the feed's topic or a post a viewer marked, so the closest examples are " +
+        "the reason for a score. Nothing is left out of the feed yet: use this to see what would be, and to judge " +
+        "with the person you're working with whether the scoring is good enough to switch on. A post's url opens " +
+        "it on Bluesky; this tool doesn't return its words.")]
+    public Task<ScoredPostsResult> ScoredPostsAsync(
+        [Description("Which posts: \"left_out\" (the default) for the ones the scoring would leave out, \"kept\" for the ones it would keep, or \"all\" for both and the ones not scored.")]
+        string? which = null,
+        [Description("How many, newest first: 20 unless given, 50 at most.")] int? limit = null,
+        CancellationToken cancellationToken = default) =>
+        ListeningTools.Call(async () =>
+        {
+            if (!scorer.Ready)
+            {
+                throw new CheckProblem("This copy of the service has no embedding model, so no post has a score.");
+            }
+            // Read now, so a mark a viewer has just made is among the examples shown.
+            await scorer.RefreshAsync(cancellationToken);
+            var line = scorer.Line;
+            var (below, atLeast) = (which ?? "left_out").Trim().ToLowerInvariant() switch
+            {
+                "left_out" => ((float?)line, (float?)null),
+                "kept" => (null, line),
+                "all" => (null, null),
+                _ => throw new CheckProblem("which is \"left_out\", \"kept\" or \"all\"."),
+            };
+            var page = await store.PageAsync(Math.Clamp(limit ?? 20, 1, 50), null, null, cancellationToken, below, atLeast);
+            var scores = (await store.ScoresAsync([.. page.Select(e => e.PostUri)], cancellationToken)).ToDictionary(s => s.PostUri, StringComparer.Ordinal);
+            var handles = (await store.FollowsAsync(cancellationToken)).ToDictionary(f => f.Did, f => "@" + f.Handle, StringComparer.Ordinal);
+            var posts = page.Select(e =>
+            {
+                var score = scores.GetValueOrDefault(e.PostUri);
+                var verdict = score?.Vector is { } vector ? scorer.Judge(vector, e.PostUri) : null;
+                return new ScoredPost(
+                    ListeningTools.PostUrl(e.PostUri), handles.GetValueOrDefault(e.ActorDid, e.ActorDid), e.RepostUri is not null,
+                    DateTimeOffset.FromUnixTimeMilliseconds(e.AtUs / 1000),
+                    score?.Score is { } scored ? Math.Round(scored, 3) : null,
+                    score switch
+                    {
+                        null => "waiting",
+                        { Score: null } => "nothing to score",
+                        { Score: var s } when s < line => "left out",
+                        _ => "kept",
+                    },
+                    [.. (verdict?.More ?? []).Select(ListeningTools.View)], [.. (verdict?.Less ?? []).Select(ListeningTools.View)]);
+            }).ToList();
+            return new ScoredPostsResult(
+                posts, Math.Round(line, 3),
+                "closestBelonging and closestNotBelonging are the examples each score came from, as they stand now: a " +
+                "topic line in words, or a post a viewer marked. A viewer changes the examples with \"Show more like " +
+                "this\" and \"Show less like this\" in the Bluesky app; set_feed_topic changes the topic's lines.");
         });
 }
 
@@ -88,7 +162,7 @@ public sealed class ListeningReadTools(
 [McpServerToolType]
 [Authorize(Roles = McpRoles.PostsWrite)]
 public sealed class ListeningWriteTools(
-    IListeningStore store, Listener listener, Feed feed, Bluesky bluesky, IHttpContextAccessor http, TimeProvider time)
+    IListeningStore store, Listener listener, Feed euthyna, Scorer scorer, Bluesky bluesky, IHttpContextAccessor http, TimeProvider time)
 {
     private const int MostAtOnce = 100;
 
@@ -196,7 +270,9 @@ public sealed class ListeningWriteTools(
         Name = "publish_feed", Title = "Publish the feed",
         ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true, UseStructuredContent = true)]
     [Description(
-        "Publishes the Euthyna Feed on our Bluesky account, or changes its name and description. This is public: " +
+        "Publishes a feed on our Bluesky account, or changes its name and description: the Euthyna Feed, or with " +
+        "feed \"not\" the second feed, Euthyna Not, which shows the posts the scoring would leave out of the first " +
+        "so a person can see them and correct the scoring with \"Show more like this\". This is public: " +
         "the feed's name and description show on our profile to anyone, even though its posts show only to the " +
         "viewers the service is set up for. Publishing also tells Bluesky's app that the service takes viewers' " +
         "signals, so the app offers \"Show more like this\" and \"Show less like this\" on the feed's posts and " +
@@ -205,9 +281,16 @@ public sealed class ListeningWriteTools(
     public Task<PublishResult> PublishAsync(
         [Description("The feed's name as Bluesky shows it, up to 24 characters.")] string name,
         [Description("What the feed is, in a sentence or two, up to 300 characters.")] string description,
+        [Description("Which feed: \"main\" (the default) for the Euthyna Feed, or \"not\" for Euthyna Not.")] string? feed = null,
         CancellationToken cancellationToken = default) =>
         ListeningTools.Call(async () =>
         {
+            var not = (feed ?? "main").Trim().ToLowerInvariant() switch
+            {
+                "main" => false,
+                "not" => true,
+                _ => throw new CheckProblem("feed is \"main\" or \"not\"."),
+            };
             name = PostingTools.Given(name) ?? throw new CheckProblem("The feed needs a name.");
             description = PostingTools.Given(description) ?? throw new CheckProblem("The feed needs a description.");
             if (new StringInfo(name).LengthInTextElements > 24)
@@ -220,11 +303,45 @@ public sealed class ListeningWriteTools(
             }
             var host = http.HttpContext?.Request.Host.Host
                 ?? throw new CheckProblem("The service couldn't tell its own address, so the feed wasn't published.");
-            await feed.PublishAsync(host, name, description, cancellationToken);
+            await euthyna.PublishAsync(host, name, description, cancellationToken, not);
             return new PublishResult(
-                feed.Url!, feed.Uri!, name, description,
+                (not ? euthyna.NotUrl : euthyna.Url)!, (not ? euthyna.NotUri : euthyna.Uri)!, name, description,
                 "The feed is published. Give the person you're working with its url: they open it in the Bluesky " +
                 "app and pin it. feed_status says whether Bluesky can reach it.");
+        });
+
+    [McpServerTool(
+        Name = "set_feed_topic", Title = "Set what the feed is for",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
+    [Description(
+        "Sets what the Euthyna Feed is for, in plain sentences: some describing what belongs on it and some " +
+        "describing what doesn't. The scoring reads each post against these lines and against the posts viewers " +
+        "have marked, so the lines matter most while there are few marked posts. Write each line as what a thing " +
+        "is, such as \"Sports: games, scores, teams and players\", never as what it isn't: to the scoring, " +
+        "\"nothing to do with Congress\" is a sentence about Congress. Both lists replace what was there; " +
+        "feed_status gives the lists as they stand. Posts already scored are scored again within a few minutes. " +
+        "Change it when the person you're working with asks.")]
+    public Task<TopicResult> SetTopicAsync(
+        [Description("What belongs on the feed: 1 to 12 sentences, each up to 300 characters.")] string[] belongs,
+        [Description("What doesn't belong: 1 to 12 sentences, each up to 300 characters.")] string[] doesNotBelong,
+        [Description(
+            "The line a score is read against, between -1 and 1: a post scored under it would be left out. 0 unless " +
+            "given before; higher leaves more out. Leave it out to keep the line as it is.")]
+        double? line = null,
+        CancellationToken cancellationToken = default) =>
+        ListeningTools.Call(async () =>
+        {
+            var more = ListeningTools.Lines(belongs, "belongs");
+            var less = ListeningTools.Lines(doesNotBelong, "doesNotBelong");
+            if (line is < -1 or > 1 || line is { } given && double.IsNaN(given))
+            {
+                throw new CheckProblem("The line is a number between -1 and 1.");
+            }
+            var topic = await scorer.SetTopicAsync(more, less, (float?)line, cancellationToken);
+            return new TopicResult(
+                ListeningTools.View(topic), Math.Round(topic.Line, 3),
+                "The topic is set, and posts already scored are being scored again. scored_posts shows what the scoring " +
+                "would now leave out.");
         });
 }
 
@@ -232,6 +349,48 @@ public static class ListeningTools
 {
     internal static FollowedView View(Followed followed) => new(
         "@" + followed.Handle, followed.Name, $"https://bsky.app/profile/{followed.Handle}", followed.Did, followed.AddedAt);
+
+    internal static NearView View(Near near) => new(
+        near.PostUri is { } post ? PostUrl(post) : null, near.TopicLine, Math.Round(near.Similarity, 3));
+
+    internal static TopicView View(Topic topic) => new([.. topic.More.Select(l => l.Text)], [.. topic.Less.Select(l => l.Text)]);
+
+    /// <summary>Where a person opens a post, from its address on the network.</summary>
+    internal static string PostUrl(string postUri) =>
+        postUri.Split('/') is [_, _, var did, _, var key] ? $"https://bsky.app/profile/{did}/post/{key}" : postUri;
+
+    internal static IReadOnlyList<string> Lines(string[]? given, string name)
+    {
+        var lines = (given ?? []).Select(l => l?.Trim() ?? "").Where(l => l.Length > 0).Distinct().ToList();
+        if (lines.Count is 0 or > 12)
+        {
+            throw new CheckProblem($"{name} takes 1 to 12 sentences.");
+        }
+        if (lines.Any(l => l.Length > 300))
+        {
+            throw new CheckProblem($"Each sentence in {name} is up to 300 characters.");
+        }
+        return lines;
+    }
+
+    /// <summary>What the scoring has done and what it goes by.</summary>
+    internal static async Task<ScoringStatus> ScoringAsync(Scorer scorer, IListeningStore store, CancellationToken cancellationToken)
+    {
+        if (!scorer.Ready)
+        {
+            return new ScoringStatus(false, "off", 0, 0, 0, 0, 0, null, new ExampleCounts(0, 0), new AgreementView(0, 0, 0, 0), false);
+        }
+        // Read here as well as by the worker, so a signal just given is counted.
+        await scorer.RefreshAsync(cancellationToken);
+        var counts = await store.ScoreCountsAsync(scorer.Line, cancellationToken);
+        var agreement = scorer.Agreement();
+        return new ScoringStatus(
+            true, "off", counts.Waiting, counts.Scored, counts.Below, counts.Unread, Math.Round(scorer.Line, 3),
+            scorer.Topic is { } topic ? View(topic) : null,
+            new ExampleCounts(scorer.Examples.Count(e => e.More), scorer.Examples.Count(e => !e.More)),
+            new AgreementView(agreement.MarkedLess, agreement.LessLeftOut, agreement.MarkedMore, agreement.MoreKept),
+            scorer.Rescoring);
+    }
 
     /// <summary>The accounts as asked for, each brought to a bare handle or a DID.</summary>
     internal static IReadOnlyList<string> Asked(string[]? accounts, int most)
@@ -309,6 +468,48 @@ public sealed record FeedRecordStatus(
 /// <summary>The signals kept from the feed's viewers: how many in all, and by Bluesky's name for the event.</summary>
 public sealed record SignalCounts(long Total, IReadOnlyDictionary<string, long> ByEvent);
 
+/// <summary>What the feed is for: sentences describing what belongs, and what doesn't.</summary>
+public sealed record TopicView(IReadOnlyList<string> Belongs, IReadOnlyList<string> DoesNotBelong);
+
+/// <summary>Posts viewers' signals have made examples: of what belongs, and of what doesn't.</summary>
+public sealed record ExampleCounts(int Belonging, int NotBelonging);
+
+/// <summary>
+/// How the scoring does on the posts viewers have marked, each scored as if its
+/// own mark hadn't been given.
+/// </summary>
+/// <param name="MarkedLess">Posts whose mark says they don't belong: "Show less like this".</param>
+/// <param name="LessLeftOut">Of those, the ones the scoring would leave out. The closer to markedLess, the better.</param>
+/// <param name="MarkedMore">Posts whose mark says they belong: "Show more like this", or a like, repost, reply, quote or share.</param>
+/// <param name="MoreKept">Of those, the ones the scoring would keep. The closer to markedMore, the better.</param>
+public sealed record AgreementView(int MarkedLess, int LessLeftOut, int MarkedMore, int MoreKept);
+
+/// <param name="Ready">Whether this copy of the service has the embedding model. Without it nothing is scored.</param>
+/// <param name="Filtering">"off": every post is on the feed whatever its score.</param>
+/// <param name="Waiting">Posts on the feed not scored yet.</param>
+/// <param name="Scored">Posts on the feed with a score.</param>
+/// <param name="WouldLeaveOut">Of those, the ones scored under the line: what Euthyna Not shows.</param>
+/// <param name="NothingToScore">Posts with no words to read, or gone from Bluesky.</param>
+/// <param name="Rescoring">Whether posts are still being scored again after the topic changed.</param>
+public sealed record ScoringStatus(
+    bool Ready, string Filtering, long Waiting, long Scored, long WouldLeaveOut, long NothingToScore, double Line,
+    TopicView? Topic, ExampleCounts Examples, AgreementView Agreement, bool Rescoring);
+
+/// <param name="NotFeed">Euthyna Not, the feed of the posts the scoring would leave out.</param>
 public sealed record FeedStatusResult(
     ReaderStatus Reader, ArchiveStatus Archive, FeedRecordStatus Feed, int Followed, long PostsOnFeed, int Viewers,
-    SignalCounts Signals, string Next);
+    SignalCounts Signals, FeedRecordStatus NotFeed, ScoringStatus Scoring, string Next);
+
+/// <summary>An example a post's score came from: a post a viewer marked, or a line of the topic.</summary>
+public sealed record NearView(string? Post, string? TopicLine, double Similarity);
+
+/// <param name="By">The account on the follow list that put the post on the feed.</param>
+/// <param name="Reposted">Whether that account reposted it; otherwise it wrote it.</param>
+/// <param name="Verdict">"left out", "kept", "waiting" for a post not scored yet, or "nothing to score".</param>
+public sealed record ScoredPost(
+    string Url, string By, bool Reposted, DateTimeOffset At, double? Score, string Verdict,
+    IReadOnlyList<NearView> ClosestBelonging, IReadOnlyList<NearView> ClosestNotBelonging);
+
+public sealed record ScoredPostsResult(IReadOnlyList<ScoredPost> Posts, double Line, string Next);
+
+public sealed record TopicResult(TopicView Topic, double Line, string Next);

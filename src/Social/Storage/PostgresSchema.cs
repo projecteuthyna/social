@@ -66,6 +66,19 @@ public static class PostgresSchema
         create index feed_signals_post on feed_signals (post_uri);
         create index feed_signals_event on feed_signals (event, at desc);
         """,
+        """
+        create table post_scores (
+            post_uri text primary key,
+            model text not null,
+            vector real[],
+            score real,
+            at timestamptz not null
+        );
+        create table feed_topic (
+            id int primary key check (id = 1),
+            doc jsonb not null
+        );
+        """,
     ];
 
     /// <summary>

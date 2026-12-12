@@ -13,6 +13,7 @@ on:
     paths:
       - src/**
       - tests/**
+      - scripts/**
       - Dockerfile
       - .dockerignore
       - global.json
@@ -24,6 +25,7 @@ on:
     paths:
       - src/**
       - tests/**
+      - scripts/**
       - Dockerfile
       - .dockerignore
       - global.json
@@ -53,11 +55,14 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       SOCIAL_TEST_POSTGRES: Host=localhost;Username=postgres;Password=test;Database=postgres
+      # The embedding model's tests run against the model the image carries.
+      SOCIAL_TEST_MODEL: /tmp/social-model
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
+      - run: scripts/fetch-model.sh "$SOCIAL_TEST_MODEL"
       - run: dotnet test --solution Social.slnx
 
   image:

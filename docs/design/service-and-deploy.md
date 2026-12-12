@@ -17,7 +17,9 @@ over a WebSocket, and Bluesky's API is plain HTTP.
 
 Tests use xUnit v3 on Microsoft.Testing.Platform (`dotnet test --solution
 Social.slnx`). The runtime image is the chiseled ASP.NET one: no shell or
-package manager, and a non-root user.
+package manager, and a non-root user. The image also carries the embedding
+model that scores the feed's posts, which the build fetches and checks by
+hash (see [listening.md](listening.md#the-model)).
 
 ## Deploy
 
@@ -32,7 +34,7 @@ package manager, and a non-root user.
   waits until `/healthz` reports the new commit, and fails if it doesn't within
   five minutes.
 
-"Changes the service" means a path under `src/` or `tests/`, the Dockerfile,
+"Changes the service" means a path under `src/`, `tests/` or `scripts/`, the Dockerfile,
 the build settings (`global.json`, `Directory.Build.props`, `Social.slnx`,
 `.dockerignore`), or the workflow itself. A change to docs alone runs nothing.
 To redeploy without a change, run the workflow by hand from `main`.
