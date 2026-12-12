@@ -168,7 +168,10 @@ public abstract class ListeningStoreTests
         var next = await Store.PageAsync(5, under[0].AtUs, under[0].Id, Ct, below: 0);
         var over = await Store.PageAsync(5, null, null, Ct, atLeast: 0);
         var every = await Store.PageAsync(5, null, null, Ct);
+        var filtered = await Store.PageAsync(5, null, null, Ct, notBelow: 0);
 
+        // The feed with filtering on keeps a post with no score, and one with nothing to score.
+        Assert.Equal([Uri("p5"), Uri("p4"), Uri("p2")], filtered.Select(e => e.PostUri));
         // A post with no score, or with nothing to score, is on neither side.
         Assert.Equal([Uri("p3")], under.Select(e => e.PostUri));
         Assert.Equal([Uri("p1")], next.Select(e => e.PostUri));
@@ -191,6 +194,7 @@ public abstract class ListeningStoreTests
         Assert.Equal([uris[1]], (await Store.PageAsync(5, null, null, Ct, below: 0)).Select(e => e.PostUri));
         // What a member wrote or reposted is kept, however it scored.
         Assert.Equal([uris[2], uris[0]], (await Store.PageAsync(5, null, null, Ct, atLeast: 0)).Select(e => e.PostUri));
+        Assert.Equal([uris[2], uris[0]], (await Store.PageAsync(5, null, null, Ct, notBelow: 0)).Select(e => e.PostUri));
         Assert.Equal(new ScoreCounts(0, 3, 1, 0), await Store.ScoreCountsAsync(0, Ct));
 
         var changed = await Store.SetKindAsync([Events.Rep, Events.Reporter, Events.Stranger], AccountKinds.News, Ct);

@@ -51,8 +51,8 @@ public sealed class ListeningReadTools(
         "quoted and shared. Under scoring: how many of the feed's posts have been scored for whether they belong " +
         "and how many the scoring would leave out, what the feed is for in words (set_feed_topic changes it), how " +
         "many posts viewers' signals have made examples, and how often the scoring agrees with those viewers. " +
-        "Nothing is left out of the feed: the posts the scoring would leave out are shown on a second feed, " +
-        "Euthyna Not, reported under notFeed.")]
+        "scoring.filtering says whether the feed leaves those posts out (\"on\") or shows every post (\"off\"); " +
+        "set_feed_filtering switches it. Either way they are shown on a second feed, Euthyna Not, reported under notFeed.")]
     public Task<FeedStatusResult> FeedStatusAsync(CancellationToken cancellationToken = default) =>
         ListeningTools.Call(async () =>
         {
@@ -98,6 +98,8 @@ public sealed class ListeningReadTools(
                     "The feed is being kept up to date and its posts are being scored. Euthyna Not, the feed of the posts " +
                     "the scoring would leave out, isn't published yet: publish_feed with feed \"not\" does that, once the " +
                     "person you're working with has agreed its name and description. scored_posts lists the same posts here.",
+                _ when scoring.Filtering == "on" =>
+                    "The feed is being kept up to date and leaves out the posts scored under the line. scored_posts lists them, and why.",
                 _ => "The feed is being kept up to date and its posts are being scored. scored_posts lists what the scoring would leave out, and why.",
             });
         });
@@ -110,8 +112,9 @@ public sealed class ListeningReadTools(
         "how close its words are to the nearest examples of what belongs on the feed, less how close they are to " +
         "the nearest examples of what doesn't; under the line (feed_status gives it) the scoring would leave the " +
         "post out. An example is a line of the feed's topic or a post a viewer marked, so the closest examples are " +
-        "the reason for a score. Nothing is left out of the feed yet: use this to see what would be, and to judge " +
-        "with the person you're working with whether the scoring is good enough to switch on. A post's url opens " +
+        "the reason for a score. The feed leaves those posts out only while filtering is on (feed_status says, and " +
+        "set_feed_filtering switches it): use this to see what is or would be left out, and to judge with the " +
+        "person you're working with whether the scoring is good enough. A post's url opens " +
         "it on Bluesky; this tool doesn't return its words.")]
     public Task<ScoredPostsResult> ScoredPostsAsync(
         [Description("Which posts: \"left_out\" (the default) for the ones the scoring would leave out, \"kept\" for the ones it would keep, or \"all\" for both and the ones not scored.")]
@@ -390,6 +393,30 @@ public sealed class ListeningWriteTools(
                 "The topic is set, and posts already scored are being scored again. scored_posts shows what the scoring " +
                 "would now leave out.");
         });
+
+    [McpServerTool(
+        Name = "set_feed_filtering", Title = "Switch the feed's filtering on or off",
+        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
+    [Description(
+        "Switches filtering on or off. On, the Euthyna Feed leaves out the posts scored under the line, which are " +
+        "the posts Euthyna Not shows. Off, every post is on the feed whatever its score. It takes effect at once " +
+        "and is undone by switching back; nothing is deleted either way. The posts of members of Congress and " +
+        "committees are never left out, and neither is a post that has no score. With filtering on, a viewer's " +
+        "\"Show less like this\" on the feed and \"Show more like this\" on Euthyna Not correct the scoring's " +
+        "mistakes. Switch it when the person you're working with asks.")]
+    public Task<FilteringResult> SetFilteringAsync(
+        [Description("True to leave out the posts scored under the line, false to show every post.")] bool on,
+        CancellationToken cancellationToken = default) =>
+        ListeningTools.Call(async () =>
+        {
+            await scorer.SetFilteringAsync(on, cancellationToken);
+            var counts = await store.ScoreCountsAsync(scorer.Line, cancellationToken);
+            return new FilteringResult(
+                on ? "on" : "off", counts.Below,
+                on
+                    ? "Filtering is on: the feed leaves out the posts scored under the line, and Euthyna Not shows them."
+                    : "Filtering is off: every post is on the feed, and Euthyna Not shows the ones the scoring would leave out.");
+        });
 }
 
 public static class ListeningTools
@@ -438,7 +465,7 @@ public static class ListeningTools
         var counts = await store.ScoreCountsAsync(scorer.Line, cancellationToken);
         var agreement = scorer.Agreement();
         return new ScoringStatus(
-            true, "off", counts.Waiting, counts.Scored, counts.Below, counts.Unread, Math.Round(scorer.Line, 3),
+            true, scorer.Filtering ? "on" : "off", counts.Waiting, counts.Scored, counts.Below, counts.Unread, Math.Round(scorer.Line, 3),
             scorer.Topic is { } topic ? View(topic) : null,
             new ExampleCounts(scorer.Examples.Count(e => e.More), scorer.Examples.Count(e => !e.More)),
             new AgreementView(agreement.MarkedLess, agreement.LessLeftOut, agreement.MarkedMore, agreement.MoreKept),
@@ -541,7 +568,7 @@ public sealed record ExampleCounts(int Belonging, int NotBelonging);
 public sealed record AgreementView(int MarkedLess, int LessLeftOut, int MarkedMore, int MoreKept);
 
 /// <param name="Ready">Whether this copy of the service has the embedding model. Without it nothing is scored.</param>
-/// <param name="Filtering">"off": every post is on the feed whatever its score.</param>
+/// <param name="Filtering">"off": every post is on the feed whatever its score. "on": the feed leaves out the posts counted in wouldLeaveOut.</param>
 /// <param name="Waiting">Posts on the feed not scored yet.</param>
 /// <param name="Scored">Posts on the feed with a score.</param>
 /// <param name="WouldLeaveOut">Of those, the ones scored under the line from accounts the scoring applies to: what Euthyna Not shows.</param>
@@ -570,5 +597,8 @@ public sealed record ScoredPost(
     IReadOnlyList<NearView> ClosestBelonging, IReadOnlyList<NearView> ClosestNotBelonging);
 
 public sealed record ScoredPostsResult(IReadOnlyList<ScoredPost> Posts, double Line, string Next);
+
+/// <param name="LeftOut">How many of the feed's posts are scored under the line now.</param>
+public sealed record FilteringResult(string Filtering, long LeftOut, string Next);
 
 public sealed record TopicResult(TopicView Topic, double Line, string Next);

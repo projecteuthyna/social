@@ -81,11 +81,11 @@ public static class ServerIdentity
         belong, and "Show more like this", a like, a repost, a reply, a quote or a share says it does.
         An account on the follow list has a kind, which set_account_kind sets: a member of Congress and a
         committee are followed for who they are, so their posts are never left out, and the scoring applies
-        to the rest. Nothing is left out of the feed yet. The posts the scoring would leave out are shown on a second
-        feed, Euthyna Not, which publish_feed publishes with feed "not", and scored_posts lists them with
-        the examples each score came from. feed_status says how often the scoring agrees with the viewers'
-        own marks: that is how to judge, with the person you're working with, whether it is good enough to
-        filter with.
+        to the rest. The posts scored under the line are shown on a second feed, Euthyna Not, which
+        publish_feed publishes with feed "not", and scored_posts lists them with the examples each score
+        came from. set_feed_filtering says whether the feed itself leaves those posts out: feed_status
+        gives it as scoring.filtering, and says how often the scoring agrees with the viewers' own marks,
+        which is how to judge, with the person you're working with, whether filtering should be on.
         """;
 
     public static Implementation Implementation(string version) => new()

@@ -14,9 +14,10 @@ public sealed record TopicLine(string Text, float[] Vector);
 /// <summary>
 /// What the feed is for, in plain words: lines describing what belongs and
 /// lines describing what doesn't, and the line a score is read against. A post
-/// scored under <paramref name="Line"/> is one the scoring would leave out.
+/// scored under <paramref name="Line"/> is one the scoring would leave out, and
+/// with <paramref name="Filtering"/> the feed does leave it out.
 /// </summary>
-public sealed record Topic(IReadOnlyList<TopicLine> More, IReadOnlyList<TopicLine> Less, float Line, string Model)
+public sealed record Topic(IReadOnlyList<TopicLine> More, IReadOnlyList<TopicLine> Less, float Line, string Model, bool Filtering = false)
 {
     /// <summary>
     /// Where the scoring starts before anyone has said otherwise. The lines say
@@ -87,6 +88,9 @@ public sealed class Scorer(IListeningStore store, IEmbedder embedder, Bluesky bl
     /// <summary>The line a score is read against: the posts under it are the ones Euthyna Not shows.</summary>
     public float Line => topic?.Line ?? 0;
 
+    /// <summary>Whether the feed leaves out the posts scored under the line. Off until the topic is read, and with no model.</summary>
+    public bool Filtering => topic?.Filtering ?? false;
+
     /// <summary>Whether posts scored before the topic changed are still being scored again.</summary>
     public bool Rescoring => rescoring;
 
@@ -106,7 +110,7 @@ public sealed class Scorer(IListeningStore store, IEmbedder embedder, Bluesky bl
         else if (read.Model != embedder.Model)
         {
             // Set with another model: the words stand, and are read again.
-            read = Embedded([.. read.More.Select(l => l.Text)], [.. read.Less.Select(l => l.Text)], read.Line);
+            read = Embedded([.. read.More.Select(l => l.Text)], [.. read.Less.Select(l => l.Text)], read.Line) with { Filtering = read.Filtering };
         }
         var found = await store.ExamplesAsync(cancellationToken);
         lock (gate)
@@ -198,7 +202,7 @@ public sealed class Scorer(IListeningStore store, IEmbedder embedder, Bluesky bl
         {
             throw new CheckProblem("This copy of the service has no embedding model, so it scores nothing and the topic wasn't changed.");
         }
-        var set = Embedded(more, less, line ?? Line);
+        var set = Embedded(more, less, line ?? Line) with { Filtering = Filtering };
         await store.SaveTopicAsync(Write(set), cancellationToken);
         lock (gate)
         {
@@ -206,6 +210,22 @@ public sealed class Scorer(IListeningStore store, IEmbedder embedder, Bluesky bl
             (rescoring, rescoredThrough) = (true, null);
         }
         return set;
+    }
+
+    /// <summary>Switches filtering on or off: whether the feed leaves out the posts scored under the line.</summary>
+    public async Task SetFilteringAsync(bool on, CancellationToken cancellationToken)
+    {
+        if (!embedder.Ready)
+        {
+            throw new CheckProblem("This copy of the service has no embedding model, so it scores nothing and can't filter.");
+        }
+        await RefreshAsync(cancellationToken);
+        var set = topic! with { Filtering = on };
+        await store.SaveTopicAsync(Write(set), cancellationToken);
+        lock (gate)
+        {
+            topic = set;
+        }
     }
 
     /// <summary>Scores again a batch of the posts scored before the topic changed. False when there is none left.</summary>
@@ -266,6 +286,7 @@ public sealed class Scorer(IListeningStore store, IEmbedder embedder, Bluesky bl
     {
         ["model"] = topic.Model,
         ["line"] = topic.Line,
+        ["filtering"] = topic.Filtering,
         ["more"] = Lines(topic.More),
         ["less"] = Lines(topic.Less),
     }.ToJsonString();
@@ -284,7 +305,7 @@ public sealed class Scorer(IListeningStore store, IEmbedder embedder, Bluesky bl
             var read = JsonNode.Parse(doc);
             return new Topic(
                 ReadLines(read?["more"]), ReadLines(read?["less"]),
-                read?["line"]?.GetValue<float>() ?? 0, read.Text("model") ?? "");
+                read?["line"]?.GetValue<float>() ?? 0, read.Text("model") ?? "", read?["filtering"]?.GetValue<bool>() ?? false);
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException)
         {

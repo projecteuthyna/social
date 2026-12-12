@@ -95,6 +95,7 @@ on Bluesky can read it.
 | Take these accounts off | `remove_from_follow_list` | `Social.Posts.Write` |
 | Publish a feed, or rename it | `publish_feed` | `Social.Posts.Write` |
 | Say what the feed is for | `set_feed_topic` | `Social.Posts.Write` |
+| Leave the low-scored posts out, or stop | `set_feed_filtering` | `Social.Posts.Write` |
 
 `add_to_follow_list` takes up to 100 handles, profile URLs or DIDs, and the
 kind they are, looks
@@ -346,6 +347,25 @@ A post is on Euthyna Not by the score it was given. Marking it doesn't move
 it; the mark shows in the posts that follow. A post waiting for its score is
 on the feed and not on Euthyna Not.
 
+### Filtering
+
+Filtering is a switch, kept with the topic and set by `set_feed_filtering`.
+Off, every post is on the feed whatever its score, and Euthyna Not shows
+what the scoring would leave out. On, the feed leaves out exactly the posts
+Euthyna Not shows. Switching takes effect at once and deletes nothing: a
+post left out is still scored, still on Euthyna Not, and back on the feed
+when the switch goes off or its score rises.
+
+- **A post with no score is kept.** One waiting to be scored, one with no
+  words and one from a copy of the service with no model are all on the
+  feed. A post can so be on the feed for a few seconds before its score
+  takes it off.
+- **The kinds that are always in stay in.** A member's or a committee's post
+  is on the feed whatever it scores.
+- **The marks correct both ways.** With filtering on, "Show less like this"
+  on the feed marks a post the scoring wrongly kept, and "Show more like
+  this" on Euthyna Not marks one it wrongly left out.
+
 ### What the tools show
 
 `feed_status` reports, under `scoring`: how many of the feed's posts are
@@ -445,7 +465,6 @@ does against a viewer's own marks, which is what the agreement is for.
 ## Not built
 
 - Reading the archive through a tool. It is read from storage directly.
-- Filtering. Every post is on the feed whatever its score.
 - The agreement by kind of account, and switching filtering on for one kind
   before another.
 - Ranking.

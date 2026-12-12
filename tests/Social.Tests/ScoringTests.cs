@@ -287,6 +287,40 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
     }
 
     [Fact]
+    public async Task With_filtering_on_the_feed_leaves_out_what_Euthyna_Not_shows_and_switching_it_off_brings_it_back()
+    {
+        await using var client = await Connect();
+        await Follow();
+        var vote = await Posted("s10-vote", Vote, 1);
+        var match = await Posted("s10-match", Match, 2);
+        await Score();
+        var late = await Posted("s10-late", Match, 3);
+        Assert.Equal("off", (await Call(client, "feed_status")).GetProperty("scoring").GetProperty("filtering").GetString());
+
+        var on = await Call(client, "set_feed_filtering", new { on = true });
+
+        Assert.Equal("on", on.GetProperty("filtering").GetString());
+        Assert.Equal(1, on.GetProperty("leftOut").GetInt64());
+        // A post with no score yet is kept.
+        Assert.Equal([late, vote], await Skeleton(OurFeed));
+        Assert.Equal([match], await Skeleton(NotFeed));
+        Assert.Equal("on", (await Call(client, "feed_status")).GetProperty("scoring").GetProperty("filtering").GetString());
+
+        // A member's post is on the feed whatever it scores, and a new topic leaves the switch as it was.
+        await Call(client, "set_account_kind", new { accounts = new[] { "rep.example.com" }, kind = "member" });
+        Assert.Equal([late, match, vote], await Skeleton(OurFeed));
+        await Call(client, "set_account_kind", new { accounts = new[] { "rep.example.com" }, kind = "other" });
+        await Call(client, "set_feed_topic", new { belongs = Topic.Default.More, doesNotBelong = Topic.Default.Less });
+        Assert.True(Scorer.Filtering);
+
+        var off = await Call(client, "set_feed_filtering", new { on = false });
+
+        Assert.Equal("off", off.GetProperty("filtering").GetString());
+        Assert.Equal([late, match, vote], await Skeleton(OurFeed));
+        Assert.Equal([match], await Skeleton(NotFeed));
+    }
+
+    [Fact]
     public async Task A_post_bluesky_no_longer_has_or_one_without_words_is_kept_without_a_score_and_not_asked_for_again()
     {
         await Follow();

@@ -107,9 +107,12 @@ public interface IListeningStore
     /// Entries newest first, starting after the one at (<paramref name="beforeUs"/>, <paramref name="beforeId"/>) when given.
     /// With <paramref name="below"/>, only the posts scored under it that an account of a scored kind put there: what
     /// the scoring would leave out. With <paramref name="atLeast"/>, only the posts it would keep: the rest of the scored ones.
+    /// With <paramref name="notBelow"/>, every post but the ones it would leave out: the feed with filtering on, which
+    /// keeps a post that has no score yet.
     /// </summary>
     Task<IReadOnlyList<FeedEntry>> PageAsync(
-        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null);
+        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null,
+        float? notBelow = null);
 
     /// <summary>Drops entries older than <paramref name="olderThanUs"/>.</summary>
     Task TrimAsync(long olderThanUs, CancellationToken cancellationToken);
@@ -249,12 +252,14 @@ public sealed class InMemoryListeningStore : IListeningStore
     }
 
     public Task<IReadOnlyList<FeedEntry>> PageAsync(
-        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null)
+        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null,
+        float? notBelow = null)
     {
         lock (gate)
         {
             return Task.FromResult<IReadOnlyList<FeedEntry>>([.. entries
                 .Where(e => below is not { } line || LeftOut(e, line))
+                .Where(e => notBelow is not { } line || !LeftOut(e, line))
                 .Where(e => atLeast is not { } line || (scores.GetValueOrDefault(e.PostUri)?.Score is not null && !LeftOut(e, line)))
                 .Where(e => beforeUs is not { } us || e.AtUs < us || (e.AtUs == us && e.Id < (beforeId ?? long.MaxValue)))
                 .OrderByDescending(e => e.AtUs).ThenByDescending(e => e.Id).Take(limit)]);
@@ -518,7 +523,8 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
     }
 
     public async Task<IReadOnlyList<FeedEntry>> PageAsync(
-        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null)
+        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null,
+        float? notBelow = null)
     {
         await using var command = database.CreateCommand(
             """
@@ -529,6 +535,8 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
                     and not exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($6))))
               and ($5::real is null or exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score is not null
                     and (p.score >= $5 or exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($6)))))
+              and ($7::real is null or not exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score < $7)
+                    or exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($6)))
             order by e.at_us desc, e.id desc limit $3
             """);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)beforeUs ?? DBNull.Value });
@@ -537,6 +545,7 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)below ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)atLeast ?? DBNull.Value });
         command.Parameters.AddWithValue(AccountKinds.AlwaysIn.ToArray());
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)notBelow ?? DBNull.Value });
         var found = new List<FeedEntry>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
