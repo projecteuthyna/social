@@ -14,7 +14,7 @@ public sealed record TopicLine(string Text, float[] Vector);
 /// <summary>
 /// What the feed is for, in plain words: lines describing what belongs and
 /// lines describing what doesn't, and the line a score is read against. A post
-/// scored under <paramref name="Line"/> is one the scoring would leave out.
+/// scored under <paramref name="Line"/> is one the scoring leaves out.
 /// </summary>
 public sealed record Topic(IReadOnlyList<TopicLine> More, IReadOnlyList<TopicLine> Less, float Line, string Model)
 {

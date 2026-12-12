@@ -51,7 +51,8 @@ public sealed class ListeningReadTools(
         "quoted and shared. Under scoring: how many of the feed's posts have been scored for whether they belong " +
         "and how many the scoring would leave out, what the feed is for in words (set_feed_topic changes it), how " +
         "many posts viewers' signals have made examples, and how often the scoring agrees with those viewers. " +
-        "Nothing is left out of the feed: the posts the scoring would leave out are shown on a second feed, " +
+        "scoring.filtering says whether the feed leaves those posts out (\"on\") or shows every post (\"off\"): " +
+        "that is set where the service is deployed, not by a tool. Either way they are shown on a second feed, " +
         "Euthyna Not, reported under notFeed.")]
     public Task<FeedStatusResult> FeedStatusAsync(CancellationToken cancellationToken = default) =>
         ListeningTools.Call(async () =>
@@ -76,7 +77,7 @@ public sealed class ListeningReadTools(
             var notRecord = new FeedRecordStatus(
                 feed.NotUrl, feed.NotUri, notPublished is not null, notPublished?.Name, notPublished?.Description, notPublished?.ServiceDid,
                 notPublished?.Online ?? false, notPublished?.TakesSignals ?? false);
-            var scoring = await ListeningTools.ScoringAsync(scorer, store, cancellationToken);
+            var scoring = await ListeningTools.ScoringAsync(scorer, store, feed.Filtering, cancellationToken);
             return new FeedStatusResult(
                 reader, archive, record, follows.Count, entries, viewers.Allowed.Count,
                 new SignalCounts(signals.Values.Sum(), new SortedDictionary<string, long>(signals.ToDictionary(), StringComparer.Ordinal)),
@@ -98,6 +99,8 @@ public sealed class ListeningReadTools(
                     "The feed is being kept up to date and its posts are being scored. Euthyna Not, the feed of the posts " +
                     "the scoring would leave out, isn't published yet: publish_feed with feed \"not\" does that, once the " +
                     "person you're working with has agreed its name and description. scored_posts lists the same posts here.",
+                _ when scoring.Filtering == "on" =>
+                    "The feed is being kept up to date and leaves out the posts scored under the line. scored_posts lists them, and why.",
                 _ => "The feed is being kept up to date and its posts are being scored. scored_posts lists what the scoring would leave out, and why.",
             });
         });
@@ -110,8 +113,9 @@ public sealed class ListeningReadTools(
         "how close its words are to the nearest examples of what belongs on the feed, less how close they are to " +
         "the nearest examples of what doesn't; under the line (feed_status gives it) the scoring would leave the " +
         "post out. An example is a line of the feed's topic or a post a viewer marked, so the closest examples are " +
-        "the reason for a score. Nothing is left out of the feed yet: use this to see what would be, and to judge " +
-        "with the person you're working with whether the scoring is good enough to switch on. A post's url opens " +
+        "the reason for a score. The feed leaves those posts out while filtering is on, which feed_status says: " +
+        "use this to see what is left out, and to judge with the person you're working with how well the scoring " +
+        "is doing. A post's url opens " +
         "it on Bluesky; this tool doesn't return its words.")]
     public Task<ScoredPostsResult> ScoredPostsAsync(
         [Description("Which posts: \"left_out\" (the default) for the ones the scoring would leave out, \"kept\" for the ones it would keep, or \"all\" for both and the ones not scored.")]
@@ -427,7 +431,8 @@ public static class ListeningTools
     }
 
     /// <summary>What the scoring has done and what it goes by.</summary>
-    internal static async Task<ScoringStatus> ScoringAsync(Scorer scorer, IListeningStore store, CancellationToken cancellationToken)
+    internal static async Task<ScoringStatus> ScoringAsync(
+        Scorer scorer, IListeningStore store, bool filtering, CancellationToken cancellationToken)
     {
         if (!scorer.Ready)
         {
@@ -438,7 +443,7 @@ public static class ListeningTools
         var counts = await store.ScoreCountsAsync(scorer.Line, cancellationToken);
         var agreement = scorer.Agreement();
         return new ScoringStatus(
-            true, "off", counts.Waiting, counts.Scored, counts.Below, counts.Unread, Math.Round(scorer.Line, 3),
+            true, filtering ? "on" : "off", counts.Waiting, counts.Scored, counts.Below, counts.Unread, Math.Round(scorer.Line, 3),
             scorer.Topic is { } topic ? View(topic) : null,
             new ExampleCounts(scorer.Examples.Count(e => e.More), scorer.Examples.Count(e => !e.More)),
             new AgreementView(agreement.MarkedLess, agreement.LessLeftOut, agreement.MarkedMore, agreement.MoreKept),
@@ -541,7 +546,7 @@ public sealed record ExampleCounts(int Belonging, int NotBelonging);
 public sealed record AgreementView(int MarkedLess, int LessLeftOut, int MarkedMore, int MoreKept);
 
 /// <param name="Ready">Whether this copy of the service has the embedding model. Without it nothing is scored.</param>
-/// <param name="Filtering">"off": every post is on the feed whatever its score.</param>
+/// <param name="Filtering">"off": every post is on the feed whatever its score. "on": the feed leaves out the posts counted in wouldLeaveOut.</param>
 /// <param name="Waiting">Posts on the feed not scored yet.</param>
 /// <param name="Scored">Posts on the feed with a score.</param>
 /// <param name="WouldLeaveOut">Of those, the ones scored under the line from accounts the scoring applies to: what Euthyna Not shows.</param>

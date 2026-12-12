@@ -269,7 +269,7 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
     }
 
     [Fact]
-    public async Task Euthyna_Not_shows_the_posts_scored_under_the_line_and_the_feed_still_shows_every_post()
+    public async Task Euthyna_Not_shows_the_posts_scored_under_the_line_and_the_feed_shows_the_rest()
     {
         await Follow();
         var vote = await Posted("s2-vote", Vote, 1);
@@ -278,9 +278,10 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
         await Score();
         var late = await Posted("s2-later", Match, 4);
 
-        Assert.Equal([late, unscored, match, vote], await Skeleton(OurFeed));
         // A post with no score yet is on the feed and not on Euthyna Not.
+        Assert.Equal([late, vote], await Skeleton(OurFeed));
         Assert.Equal([unscored, match], await Skeleton(NotFeed));
+        Assert.Equal("on", (await Call(await Connect(), "feed_status")).GetProperty("scoring").GetProperty("filtering").GetString());
 
         var described = JsonNode.Parse(await factory.CreateClient().GetStringAsync("/xrpc/app.bsky.feed.describeFeedGenerator", Ct))!;
         Assert.Equal([OurFeed, NotFeed], described["feeds"]!.AsArray().Select(f => f!["uri"]!.GetValue<string>()));
@@ -376,7 +377,7 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
 
         var scoring = status.GetProperty("scoring");
         Assert.True(scoring.GetProperty("ready").GetBoolean());
-        Assert.Equal("off", scoring.GetProperty("filtering").GetString());
+        Assert.Equal("on", scoring.GetProperty("filtering").GetString());
         Assert.Equal(5, scoring.GetProperty("scored").GetInt64());
         Assert.Equal(0, scoring.GetProperty("waiting").GetInt64());
         Assert.Equal(2, scoring.GetProperty("examples").GetProperty("belonging").GetInt32());

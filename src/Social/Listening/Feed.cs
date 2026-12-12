@@ -34,6 +34,9 @@ public sealed class Feed(
     /// <summary>The record key of Euthyna Not.</summary>
     public string NotKey => options.Value.NotFeedKey;
 
+    /// <summary>Whether the feed leaves out the posts scored under the line.</summary>
+    public bool Filtering => options.Value.Filtering;
+
     /// <summary>The feed's address on Bluesky, or null when no Bluesky account is configured.</summary>
     public string? Uri => UriOf(Key);
 
@@ -93,9 +96,11 @@ public sealed class Feed(
 
     /// <summary>
     /// A page of the feed as Bluesky wants it: post addresses, and a bookmark when there is more.
-    /// With <paramref name="below"/>, a page of Euthyna Not: only the posts scored under that line.
+    /// With <paramref name="below"/>, a page of Euthyna Not: only the posts scored under that line. With
+    /// <paramref name="notBelow"/>, a page of the feed with filtering on: every post but those.
     /// </summary>
-    public async Task<JsonObject> PageAsync(int limit, string? cursor, CancellationToken cancellationToken, float? below = null)
+    public async Task<JsonObject> PageAsync(
+        int limit, string? cursor, CancellationToken cancellationToken, float? below = null, float? notBelow = null)
     {
         long? beforeUs = null, beforeId = null;
         if (cursor?.Split(':') is [var us, var id]
@@ -105,7 +110,7 @@ public sealed class Feed(
             (beforeUs, beforeId) = (parsedUs, parsedId);
         }
         var floor = (time.GetUtcNow() - options.Value.FeedWindow).ToUnixTimeMilliseconds() * 1000;
-        var entries = (await store.PageAsync(limit, beforeUs, beforeId, cancellationToken, below)).Where(e => e.AtUs >= floor).ToList();
+        var entries = (await store.PageAsync(limit, beforeUs, beforeId, cancellationToken, below, notBelow: notBelow)).Where(e => e.AtUs >= floor).ToList();
         var page = new JsonObject
         {
             ["feed"] = new JsonArray([.. entries.Select(e =>
@@ -240,9 +245,12 @@ public static class FeedEndpoints
                 // The feed exists for everyone and has posts only for the viewers it is for.
                 return Results.Json(new JsonObject { ["feed"] = new JsonArray() });
             }
-            // Euthyna Not is the posts scored under the line; the feed itself is every post, scored or not.
+            // Euthyna Not is the posts scored under the line. The feed itself is every post but those, or with
+            // filtering off or no model, every post.
+            var not = asked == feed.NotUri;
             return Results.Json(await feed.PageAsync(
-                Math.Clamp(limit ?? 50, 1, 100), cursor, cancellationToken, asked == feed.NotUri ? scorer.Line : null));
+                Math.Clamp(limit ?? 50, 1, 100), cursor, cancellationToken,
+                not ? scorer.Line : null, !not && feed.Filtering && scorer.Ready ? scorer.Line : null));
         });
 
         // What viewers did with the feed's posts, as the app reports it, in batches.

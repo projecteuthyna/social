@@ -14,14 +14,13 @@ Three things, all built from one reading of Bluesky's public stream of posts:
 
 - **A score for each post on the feed**, saying whether the post is like
   what the feed is for, and a second feed, **Euthyna Not**, of the posts the
-  scoring would leave out.
+  scoring leaves out.
 
-Nothing is left out of the feed. It is the followed accounts' posts in the
-order they were made, whatever their scores. The Bluesky app reports what a
-viewer does with the feed's posts, including "show more like this" and "show
-less like this"; the service keeps those signals, and the scoring learns from
-them. The scoring runs beside the feed so that how well it does can be seen
-before anything depends on it.
+The feed is the followed accounts' posts in the order they were made, less
+the ones the scoring leaves out, which Euthyna Not shows instead. The
+Bluesky app reports what a viewer does with the posts of both feeds,
+including "show more like this" and "show less like this"; the service keeps
+those signals, and the scoring learns from them.
 
 ## Reading the stream
 
@@ -89,7 +88,7 @@ on Bluesky can read it.
 |---|---|---|
 | Who is on the list? | `follow_list` | `Social.Read` |
 | Is the feed working? | `feed_status` | `Social.Read` |
-| What would the scoring leave out, and why? | `scored_posts` | `Social.Read` |
+| What does the scoring leave out, and why? | `scored_posts` | `Social.Read` |
 | Add these accounts | `add_to_follow_list` | `Social.Posts.Write` |
 | Say what kind of account these are | `set_account_kind` | `Social.Posts.Write` |
 | Take these accounts off | `remove_from_follow_list` | `Social.Posts.Write` |
@@ -338,13 +337,32 @@ No request leaves the service to score a post, and there is no charge by use.
 A second feed, served by the same service to the same viewers, of the posts
 scored under the line that an account the scoring applies to put on the
 feed, newest first. It is how a person sees what the scoring
-would leave out without reading scores: if the posts there are the noise, the
+leaves out without reading scores: if the posts there are the noise, the
 scoring is working. A "Show more like this" on a post there is the correction
 for a post that shouldn't be: it makes the post an example of what belongs.
 
 A post is on Euthyna Not by the score it was given. Marking it doesn't move
 it; the mark shows in the posts that follow. A post waiting for its score is
 on the feed and not on Euthyna Not.
+
+### Filtering
+
+The feed leaves out exactly the posts Euthyna Not shows. That is the
+`Listening:Filtering` setting, on unless the deployment says otherwise; no
+tool changes it. Off, every post is on the feed whatever its score, and
+Euthyna Not shows what the scoring would leave out. Leaving a post out
+deletes nothing: it is still scored, still on Euthyna Not, and back on the
+feed when its score rises.
+
+- **A post with no score is kept.** One waiting to be scored, one with no
+  words and one from a copy of the service with no model are all on the
+  feed. A post can so be on the feed for a few seconds before its score
+  takes it off.
+- **The kinds that are always in stay in.** A member's or a committee's post
+  is on the feed whatever it scores.
+- **The marks correct both ways.** "Show less like this"
+  on the feed marks a post the scoring wrongly kept, and "Show more like
+  this" on Euthyna Not marks one it wrongly left out.
 
 ### What the tools show
 
@@ -360,7 +378,7 @@ the scoring would have left out; of the posts marked as belonging, how many
 it would have kept. Both counts near their totals, over enough marks, is the
 case for switching filtering on.
 
-`scored_posts` lists the feed's newest posts that would be left out (or
+`scored_posts` lists the feed's newest posts that are left out (or
 kept, or all), each with its address on Bluesky, the account that put it on
 the feed, its score, and the examples it is closest to now: a sentence of
 the topic, or the address of a marked post. The closest examples are the
@@ -398,6 +416,7 @@ deployment sets:
 | `Enabled` | Whether this copy reads the stream. Off in tests. |
 | `ArchiveContainer` | The container's URL. A `file://` folder on a laptop; unset, posts are read and not kept. |
 | `FeedViewers` | Who the feed shows posts to. |
+| `Filtering` | Whether the feed leaves out the posts scored under the line. On unless set to `false`. |
 | `ModelFolder` | Where the embedding model's files are. The image has them in `model`, beside the service. |
 
 Scoring runs where `Enabled` is on and the model is there.
@@ -445,7 +464,6 @@ does against a viewer's own marks, which is what the agreement is for.
 ## Not built
 
 - Reading the archive through a tool. It is read from storage directly.
-- Filtering. Every post is on the feed whatever its score.
 - The agreement by kind of account, and switching filtering on for one kind
   before another.
 - Ranking.
