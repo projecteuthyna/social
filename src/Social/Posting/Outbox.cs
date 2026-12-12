@@ -373,7 +373,12 @@ public sealed class Outbox(
             {
                 var now = time.GetUtcNow();
                 var slot = (await SlotsAsync(now, cancellationToken)).FirstOrDefault(s => s.Request.Id == request.Id);
-                if (slot is null || slot.Blocked || slot.At > now + settings.AnswerWait)
+                if (slot is null)
+                {
+                    // It was sent, or withdrawn, between the two reads: what was read is out of date.
+                    continue;
+                }
+                if (slot.Blocked || slot.At > now + settings.AnswerWait)
                 {
                     return current;
                 }
