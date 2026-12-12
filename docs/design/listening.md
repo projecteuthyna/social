@@ -13,7 +13,10 @@ Two things, both built from one reading of Bluesky's public stream of posts:
   any other, that shows the posts of the accounts on a follow list we keep.
 
 Nothing here ranks, scores or filters posts. The feed is the followed
-accounts' posts in the order they were made.
+accounts' posts in the order they were made. The Bluesky app reports what a
+viewer does with the feed's posts, including "show more like this" and "show
+less like this", and the service keeps those signals; they change nothing on
+the feed yet.
 
 ## Reading the stream
 
@@ -118,13 +121,14 @@ appear: the feed starts from when the account joined the list.
 
 A Bluesky feed is a record on an account that names a service; the app asks
 that service for a list of post addresses and fetches and draws the posts
-itself. The service answers at three addresses:
+itself. The service answers at four addresses:
 
 | Address | What it answers |
 |---|---|
 | `/.well-known/did.json` | Who the service is on Bluesky's network: `did:web:` and its own hostname, serving feeds at that hostname. |
 | `/xrpc/app.bsky.feed.describeFeedGenerator` | The one feed it serves. |
 | `/xrpc/app.bsky.feed.getFeedSkeleton` | A page of the feed: post addresses newest first, each repost with its reason, and a cursor for the next page. |
+| `/xrpc/app.bsky.feed.sendInteractions` | Nothing. It is where the app brings what viewers did with the feed's posts. See [Signals](#signals). |
 
 A page is read from the database when it is asked for, so a post appears on
 the feed as soon as it has been heard. The cursor is the time and number of
@@ -146,19 +150,65 @@ expiry, and the call it is for. A request with no token, a token that
 doesn't check, or a viewer who isn't named gets an empty feed, not an error.
 With no viewers set, everyone gets an empty feed.
 
+### Signals
+
+The feed's record says the service accepts interactions. For a feed that
+says so, the Bluesky app adds "Show more like this" and "Show less like
+this" to a post's menu, and reports what viewers do with the feed's posts to
+the service in batches. The service keeps every one:
+
+| Event | The viewer |
+|---|---|
+| `requestMore`, `requestLess` | Chose "Show more like this" or "Show less like this". |
+| `interactionSeen` | Had the post on screen. |
+| `clickthroughItem`, `clickthroughAuthor`, `clickthroughReposter`, `clickthroughEmbed` | Opened the post, its author, the account that reposted it, or what it embeds. |
+| `interactionLike`, `interactionRepost`, `interactionReply`, `interactionQuote`, `interactionShare` | Liked, reposted, replied to, quoted or shared the post. |
+| `interactionFollow` | Followed the post's author. |
+| `interactionUnspecced` | Did something the app defines for itself. |
+
+Bluesky can add events. Any event named the way these are is kept under its
+name, so a new one isn't lost before the service knows what it means.
+
+For each signal the service keeps the viewer's DID, the post's address, the
+event, where the app says it happened (in the feed, or in a thread opened
+from it), and the time the service received it. The app can attach a payload
+to an event; that isn't kept.
+
+- A signal is kept only from a viewer the feed shows posts to, checked the
+  same way: a token the viewer's account signed, for this service and for
+  this call. Anyone else gets the same empty answer, and nothing of theirs is
+  kept.
+- Signals are kept as they come. A post seen twice is two signals, and a
+  "less" after a "more" leaves both, in order.
+- A signal outlives the post's seven days on the feed, and the account's
+  place on the follow list: it is about the post, not the feed. Nothing
+  deletes a signal.
+- A batch that names a feed other than this one is not kept.
+- A batch over 256 KB is refused.
+
+The signals are a record of what named people looked at and did. They stay
+in the database: none goes in this repository or a log.
+
+The signals change nothing yet. The feed is still every followed account's
+posts in order. `feed_status` counts them by event, which is how to tell
+that the app is sending them; no tool reads them one by one.
+
 ### Publishing
 
 `publish_feed` writes the feed's record on our Bluesky account, with a name
 (up to 24 characters) and a description (up to 300), pointing at the
-hostname the tool was called on. It replaces the record if there is one, so
+hostname the tool was called on and saying the service accepts
+interactions. It replaces the record if there is one, so
 it also renames the feed, and repoints it if the service's hostname changes.
 Publishing is public and in our name: an agent calls it only with words a
 person has agreed to.
 
 `feed_status` reports whether the reader is connected and how far behind it
 is, when the archive was last written, how many accounts and posts the feed
-has, how many viewers are set, and whether Bluesky has the record and can
-reach the service it names.
+has, how many viewers are set, how many signals are kept by event, and
+whether Bluesky has the record, can reach the service it names, and has been
+told the service accepts interactions. A record published before the service
+took signals doesn't say so until it is published again.
 
 ## Storage
 
@@ -167,6 +217,7 @@ reach the service it names.
 | Blob container `jetstream` | The archive. |
 | Postgres `follow_list` | The accounts followed. |
 | Postgres `feed_entries` | The pointers on the feed, at most seven days of them. |
+| Postgres `feed_signals` | What viewers did with the feed's posts, a row for each signal. |
 | Postgres `listening_state` | The reader's place in the stream. |
 
 The firehose never passes through Postgres. Only the followed accounts'
@@ -197,8 +248,15 @@ Run locally against the live stream and a Postgres 17, on 2026-12-12:
 Not checked until it is deployed: writing to the blob container with the
 managed identity, and the feed as the Bluesky app draws it.
 
+Signals are tested against made-up requests in the shape of Bluesky's
+[`sendInteractions`](https://docs.bsky.app/docs/api/app-bsky-feed-send-interactions)
+schema. Not checked until deployed: that the app
+shows the two menu items on this feed, which events it sends, and that its
+requests reach the service signed as the tests assume.
+
 ## Not built
 
 - Reading the archive through a tool. It is read from storage directly.
 - Ranking, filtering, or more than one feed.
+- Anything that uses the signals, or a tool that reads them.
 - Backfilling an account's earlier posts when it is added.

@@ -54,6 +54,18 @@ public static class PostgresSchema
             value bigint not null
         );
         """,
+        """
+        create table feed_signals (
+            id bigint generated always as identity primary key,
+            viewer_did text not null,
+            post_uri text not null,
+            event text not null,
+            view text,
+            at timestamptz not null
+        );
+        create index feed_signals_post on feed_signals (post_uri);
+        create index feed_signals_event on feed_signals (event, at desc);
+        """,
     ];
 
     /// <summary>

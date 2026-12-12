@@ -61,7 +61,7 @@ public sealed class PostgresOutboxStoreTests : IAsyncLifetime
 
         await using var command = source!.CreateCommand("select count(*) from social_schema");
         // One row for each change to the schema.
-        Assert.Equal(2L, await command.ExecuteScalarAsync(Ct));
+        Assert.Equal(3L, await command.ExecuteScalarAsync(Ct));
     }
 
     [Fact]

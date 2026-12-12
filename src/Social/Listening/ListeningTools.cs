@@ -41,7 +41,10 @@ public sealed class ListeningReadTools(
     [Description(
         "Whether the Euthyna Feed is working: whether the service is reading Bluesky's stream and how far behind " +
         "it is, when the archive of posts was last written, how many accounts are followed and posts are on the " +
-        "feed, and whether the feed is published on Bluesky and points at this service.")]
+        "feed, whether the feed is published on Bluesky and points at this service, and how many signals the " +
+        "Bluesky app has reported from its viewers, by event: requestMore and requestLess are \"Show more like " +
+        "this\" and \"Show less like this\", and the rest are posts seen, opened, liked, reposted, replied to, " +
+        "quoted and shared.")]
     public Task<FeedStatusResult> FeedStatusAsync(CancellationToken cancellationToken = default) =>
         ListeningTools.Call(async () =>
         {
@@ -57,14 +60,25 @@ public sealed class ListeningReadTools(
             var archive = new ArchiveStatus(
                 options.Value.ArchiveContainer is not null, status.Files, status.FileBytes, status.LastFile,
                 status.LastFileUs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(status.LastFileUs / 1000) : null);
-            var record = new FeedRecordStatus(feed.Url, feed.Uri, published is not null, published?.Name, published?.ServiceDid, published?.Online ?? false);
-            return new FeedStatusResult(reader, archive, record, follows.Count, entries, viewers.Allowed.Count, (reader, record) switch
+            var record = new FeedRecordStatus(
+                feed.Url, feed.Uri, published is not null, published?.Name, published?.Description, published?.ServiceDid,
+                published?.Online ?? false, published?.TakesSignals ?? false);
+            var signals = await store.SignalCountsAsync(cancellationToken);
+            return new FeedStatusResult(
+                reader, archive, record, follows.Count, entries, viewers.Allowed.Count,
+                new SignalCounts(signals.Values.Sum(), new SortedDictionary<string, long>(signals.ToDictionary(), StringComparer.Ordinal)),
+                (reader, record) switch
             {
                 ({ Enabled: false }, _) => "Reading the stream is switched off in this copy of the service.",
                 ({ Connected: false }, _) => "The service isn't connected to Bluesky's stream right now. It reconnects on its own; if this lasts, tell the person you're working with.",
                 (_, { Published: false }) => "The feed isn't published on Bluesky yet. publish_feed does that, once the person you're working with has agreed its name and description.",
                 _ when viewers.Allowed.Count == 0 => "The feed is published, but no viewer is set, so it shows nobody any posts.",
                 _ when follows.Count == 0 => "The follow list is empty, so the feed is too. add_to_follow_list adds accounts.",
+                (_, { TakesSignals: false }) =>
+                    "The feed is being kept up to date, but its record was published before the service took viewers' " +
+                    "signals, so the Bluesky app doesn't offer \"Show more like this\" and \"Show less like this\" on it " +
+                    "and reports nothing viewers do. publish_feed with the name and description given here turns that " +
+                    "on: ask the person you're working with first.",
                 _ => "The feed is being kept up to date.",
             });
         });
@@ -184,8 +198,10 @@ public sealed class ListeningWriteTools(
     [Description(
         "Publishes the Euthyna Feed on our Bluesky account, or changes its name and description. This is public: " +
         "the feed's name and description show on our profile to anyone, even though its posts show only to the " +
-        "viewers the service is set up for. Call it only with a name and description the person you're working " +
-        "with has said yes to.")]
+        "viewers the service is set up for. Publishing also tells Bluesky's app that the service takes viewers' " +
+        "signals, so the app offers \"Show more like this\" and \"Show less like this\" on the feed's posts and " +
+        "reports what viewers do with them. Call " +
+        "it only with a name and description the person you're working with has said yes to.")]
     public Task<PublishResult> PublishAsync(
         [Description("The feed's name as Bluesky shows it, up to 24 characters.")] string name,
         [Description("What the feed is, in a sentence or two, up to 300 characters.")] string description,
@@ -286,7 +302,13 @@ public sealed record ArchiveStatus(bool Kept, long Files, long Bytes, string? La
 
 /// <param name="ServiceDid">The service the published record points at.</param>
 /// <param name="Online">Whether Bluesky reached that service when it last looked.</param>
-public sealed record FeedRecordStatus(string? Url, string? Uri, bool Published, string? Name, string? ServiceDid, bool Online);
+/// <param name="TakesSignals">Whether the app offers "Show more like this" and "Show less like this" on the feed.</param>
+public sealed record FeedRecordStatus(
+    string? Url, string? Uri, bool Published, string? Name, string? Description, string? ServiceDid, bool Online, bool TakesSignals);
+
+/// <summary>The signals kept from the feed's viewers: how many in all, and by Bluesky's name for the event.</summary>
+public sealed record SignalCounts(long Total, IReadOnlyDictionary<string, long> ByEvent);
 
 public sealed record FeedStatusResult(
-    ReaderStatus Reader, ArchiveStatus Archive, FeedRecordStatus Feed, int Followed, long PostsOnFeed, int Viewers, string Next);
+    ReaderStatus Reader, ArchiveStatus Archive, FeedRecordStatus Feed, int Followed, long PostsOnFeed, int Viewers,
+    SignalCounts Signals, string Next);

@@ -84,6 +84,30 @@ public abstract class ListeningStoreTests
     }
 
     [Fact]
+    public async Task Signals_are_kept_as_they_come_and_counted_by_event()
+    {
+        Needs();
+        var at = new DateTimeOffset(2026, 12, 12, 15, 0, 0, TimeSpan.Zero);
+        var (first, second) = (Events.PostUri(Events.Rep, "p1"), Events.PostUri(Events.Rep, "p2"));
+
+        Assert.Empty(await Store.SignalCountsAsync(Ct));
+        await Store.SignalAsync([], Ct);
+        await Store.SignalAsync([new("did:plc:viewer", first, "interactionSeen", "feed", at), new("did:plc:viewer", second, "interactionSeen", "feed", at)], Ct);
+        await Store.SignalAsync([new("did:plc:another", first, "requestMore", null, at)], Ct);
+        // Seen again, and a change of mind: each is kept, and nothing is replaced.
+        await Store.SignalAsync(
+            [
+                new("did:plc:viewer", first, "interactionSeen", "feed", at.AddMinutes(1)),
+                new("did:plc:viewer", first, "requestMore", "feed", at.AddMinutes(1)),
+                new("did:plc:viewer", first, "requestLess", "feed", at.AddMinutes(2)),
+            ], Ct);
+
+        Assert.Equal(
+            [("interactionSeen", 3L), ("requestLess", 1L), ("requestMore", 2L)],
+            (await Store.SignalCountsAsync(Ct)).OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => (c.Key, c.Value)));
+    }
+
+    [Fact]
     public async Task The_readers_place_is_kept()
     {
         Needs();
@@ -125,7 +149,7 @@ public sealed class PostgresListeningStoreTests : ListeningStoreTests, IAsyncLif
         source = NpgsqlDataSource.Create(Database);
         store = new PostgresListeningStore(source);
         await store.PrepareAsync(Ct);
-        await using var clear = source.CreateCommand("truncate follow_list, feed_entries, listening_state");
+        await using var clear = source.CreateCommand("truncate follow_list, feed_entries, feed_signals, listening_state");
         await clear.ExecuteNonQueryAsync(Ct);
     }
 

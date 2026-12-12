@@ -16,6 +16,10 @@ public sealed class Feed(
     IOptions<ListeningOptions> options, IOptions<PostingOptions> posting, TimeProvider time)
 {
     public const string Collection = "app.bsky.feed.generator";
+    /// <summary>What every event Bluesky's app reports starts with; the rest is its name, such as requestMore.</summary>
+    public const string Events = "app.bsky.feed.defs#";
+    private const int MaxPostUri = 512;
+    private const int MaxEvent = 64;
     private static readonly TimeSpan KeepViewers = TimeSpan.FromHours(1);
 
     private readonly SemaphoreSlim resolving = new(1, 1);
@@ -106,7 +110,41 @@ public sealed class Feed(
         return page;
     }
 
-    /// <summary>Writes the feed's record on our account: its name, its description, and this service as where to ask.</summary>
+    /// <summary>
+    /// Keeps what the app reports a viewer did with posts: "show more like
+    /// this" and "show less like this", and which posts were seen, opened,
+    /// liked, reposted, replied to, quoted and shared. Bluesky can add events,
+    /// so any event named the way its own are is kept. A batch that names
+    /// another feed is not ours to keep. Returns how many were kept.
+    /// </summary>
+    public async Task<int> SignalAsync(string viewerDid, JsonNode? body, CancellationToken cancellationToken)
+    {
+        var signals = new List<FeedSignal>();
+        if (body is JsonObject sent && sent["interactions"] is JsonArray interactions
+            && (sent["feed"] is null || sent.Text("feed") == Uri))
+        {
+            foreach (var interaction in interactions)
+            {
+                if (interaction.Text("event") is { } named && named.StartsWith(Events, StringComparison.Ordinal)
+                    && named[Events.Length..] is { Length: > 0 and <= MaxEvent } happened && happened.All(char.IsAsciiLetterOrDigit)
+                    && interaction.Text("item") is { Length: <= MaxPostUri } post
+                    && post.StartsWith("at://did:", StringComparison.Ordinal) && post.Contains("/app.bsky.feed.post/", StringComparison.Ordinal))
+                {
+                    var view = interaction.Text("viewContext") is { Length: > 0 and <= MaxEvent } where && where.All(char.IsAsciiLetterOrDigit)
+                        ? where
+                        : null;
+                    signals.Add(new FeedSignal(viewerDid, post, happened, view, time.GetUtcNow()));
+                }
+            }
+        }
+        await store.SignalAsync(signals, cancellationToken);
+        return signals.Count;
+    }
+
+    /// <summary>
+    /// Writes the feed's record on our account: its name, its description, this
+    /// service as where to ask, and that the service takes viewers' signals.
+    /// </summary>
     public async Task PublishAsync(string host, string name, string description, CancellationToken cancellationToken)
     {
         var account = Account ?? throw new CheckProblem("No Bluesky account is set up for the service, so there is nowhere to publish the feed.");
@@ -116,12 +154,13 @@ public sealed class Feed(
             ["did"] = ServiceDid(host),
             ["displayName"] = name,
             ["description"] = description,
+            ["acceptsInteractions"] = true,
             ["createdAt"] = time.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
         }, cancellationToken);
     }
 
-    /// <summary>What Bluesky says of the feed's record: the service it points at, or null when there is no record.</summary>
-    public async Task<(string? ServiceDid, string? Name, bool Online)?> PublishedAsync(CancellationToken cancellationToken)
+    /// <summary>What Bluesky says of the feed's record, or null when there is no record.</summary>
+    public async Task<PublishedFeed?> PublishedAsync(CancellationToken cancellationToken)
     {
         if (Uri is not { } uri)
         {
@@ -130,15 +169,26 @@ public sealed class Feed(
         var answer = await bluesky.ReadAsync(
             $"app.bsky.feed.getFeedGenerator?feed={System.Uri.EscapeDataString(uri)}", cancellationToken, missingIsAnAnswer: true);
         return answer.Ok
-            ? (answer.Body.Text("view", "did"), answer.Body.Text("view", "displayName"),
-               answer.Body is JsonObject body && body["isOnline"] is JsonValue online && online.TryGetValue<bool>(out var up) && up)
+            ? new PublishedFeed(
+                answer.Body.Text("view", "did"), answer.Body.Text("view", "displayName"), answer.Body.Text("view", "description"),
+                Flag(answer.Body, "isOnline"), Flag(answer.Body?["view"], "acceptsInteractions"))
             : null;
     }
+
+    private static bool Flag(JsonNode? node, string name) =>
+        node is JsonObject found && found[name] is JsonValue value && value.TryGetValue<bool>(out var set) && set;
 }
 
-/// <summary>The three addresses Bluesky's network asks a feed's service for.</summary>
+/// <param name="ServiceDid">The service the record points at.</param>
+/// <param name="Online">Whether Bluesky reached that service when it last looked.</param>
+/// <param name="TakesSignals">Whether the record says the service takes "show more" and "show less".</param>
+public sealed record PublishedFeed(string? ServiceDid, string? Name, string? Description, bool Online, bool TakesSignals);
+
+/// <summary>The addresses Bluesky's network asks a feed's service for, and the one it brings viewers' signals to.</summary>
 public static class FeedEndpoints
 {
+    private const int MaxInteractions = 256 * 1024;
+
     public static void MapFeed(this WebApplication app)
     {
         // Who this service is, to Bluesky: its hostname, and that it serves feeds.
@@ -168,13 +218,44 @@ public static class FeedEndpoints
             {
                 return Results.Json(new JsonObject { ["error"] = "UnknownFeed", ["message"] = "This service doesn't serve that feed." }, statusCode: 400);
             }
-            var viewer = await viewers.ViewerAsync(request.Headers.Authorization, Feed.ServiceDid(request.Host.Host), cancellationToken);
+            var viewer = await viewers.ViewerAsync(
+                request.Headers.Authorization, Feed.ServiceDid(request.Host.Host), FeedViewers.Skeleton, cancellationToken);
             if (viewer is null || !await feed.AnswersAsync(viewer, cancellationToken))
             {
                 // The feed exists for everyone and has posts only for the viewers it is for.
                 return Results.Json(new JsonObject { ["feed"] = new JsonArray() });
             }
             return Results.Json(await feed.PageAsync(Math.Clamp(limit ?? 50, 1, 100), cursor, cancellationToken));
+        });
+
+        // What viewers did with the feed's posts, as the app reports it, in batches.
+        app.MapPost("/xrpc/app.bsky.feed.sendInteractions", async (
+            HttpRequest request, Feed feed, FeedViewers viewers, CancellationToken cancellationToken) =>
+        {
+            JsonNode? body;
+            try
+            {
+                // A batch is small; one that isn't is not from the app.
+                var bytes = new byte[MaxInteractions + 1];
+                var read = await request.Body.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken);
+                if (read > MaxInteractions)
+                {
+                    return Results.Json(new JsonObject { ["error"] = "InvalidRequest", ["message"] = "That is too much to send at once." }, statusCode: 413);
+                }
+                body = JsonNode.Parse(bytes.AsSpan(0, read));
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return Results.Json(new JsonObject { ["error"] = "InvalidRequest", ["message"] = "The request isn't JSON." }, statusCode: 400);
+            }
+            var viewer = await viewers.ViewerAsync(
+                request.Headers.Authorization, Feed.ServiceDid(request.Host.Host), FeedViewers.Interactions, cancellationToken);
+            if (viewer is not null && await feed.AnswersAsync(viewer, cancellationToken))
+            {
+                await feed.SignalAsync(viewer, body, cancellationToken);
+            }
+            // Anyone else is answered the same, and nothing of theirs is kept.
+            return Results.Json(new JsonObject());
         });
     }
 }

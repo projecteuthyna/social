@@ -110,6 +110,56 @@ public sealed class OutboxTests
 
     private async Task<PostRequest> Now(PostRequest request) => (await store.GetAsync(request.Id, Ct))!;
 
+    /// <summary>A store where something can happen just before the open requests are read.</summary>
+    private sealed class InterruptedStore(IOutboxStore inner) : IOutboxStore
+    {
+        public Func<Task>? BeforeListing { get; set; }
+
+        public async Task<IReadOnlyList<PostRequest>> ListAsync(IReadOnlyCollection<string> states, DateTimeOffset? since, CancellationToken cancellationToken)
+        {
+            if (BeforeListing is { } interruption)
+            {
+                BeforeListing = null;
+                await interruption();
+            }
+            return await inner.ListAsync(states, since, cancellationToken);
+        }
+
+        public Task PrepareAsync(CancellationToken cancellationToken) => inner.PrepareAsync(cancellationToken);
+        public Task<IAsyncDisposable?> TakeTurnAsync(CancellationToken cancellationToken) => inner.TakeTurnAsync(cancellationToken);
+        public Task AddAsync(PostRequest request, CancellationToken cancellationToken) => inner.AddAsync(request, cancellationToken);
+        public Task<PostRequest?> GetAsync(Guid id, CancellationToken cancellationToken) => inner.GetAsync(id, cancellationToken);
+        public Task<PostRequest?> RepeatAsync(string fingerprint, DateTimeOffset sentSince, CancellationToken cancellationToken) =>
+            inner.RepeatAsync(fingerprint, sentSince, cancellationToken);
+        public Task<IReadOnlyList<PostRequest>> ByUrlAsync(IReadOnlyCollection<string> urls, CancellationToken cancellationToken) =>
+            inner.ByUrlAsync(urls, cancellationToken);
+        public Task<bool> UpdateAsync(PostRequest request, string expectedState, CancellationToken cancellationToken) =>
+            inner.UpdateAsync(request, expectedState, cancellationToken);
+    }
+
+    [Fact]
+    public async Task A_request_sent_while_its_answer_is_being_worked_out_is_answered_as_sent()
+    {
+        var interrupted = new InterruptedStore(store);
+        var options = new PostingOptions { AnswerWait = TimeSpan.FromSeconds(5) };
+        options.Accounts["bluesky"] = new AccountOptions { Platform = "bluesky", Handle = "projecteuthyna.com", Id = "did:plc:us" };
+        var waiting = new Outbox(
+            interrupted, [platform], images, new NoCards(), Options.Create(options), Options.Create(new RecordOptions()),
+            clock, NullLogger<Outbox>.Instance);
+        var like = await waiting.SubmitActAsync(PostRequest.Like, Us, "https://bsky.app/profile/rep.example.com/post/3a", Ct);
+        // The sender gets to it after the answer has read it as waiting, and before it reads what is open.
+        interrupted.BeforeListing = async () =>
+        {
+            while (await outbox.RunOnceAsync(Ct))
+            {
+            }
+        };
+
+        var answered = await waiting.AnswerAsync(like, Ct);
+
+        Assert.Equal(PostRequest.Sent, answered.State);
+    }
+
     [Fact]
     public async Task A_post_of_our_own_goes_at_once()
     {
