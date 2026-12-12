@@ -33,6 +33,35 @@ in resource group `rg-euthyna-social`, in `westus2`.
 - Postgres Entra admin on `euthyna-social-pg`, and owner of `social`.
 - A federated credential trusting this repository's `production` environment.
 
+## From a session
+
+What Ed's Claude Code sessions can reach directly. A session holds no Azure
+credential: the cloud environment the session runs in signs each request, as
+the service principal `agent-ed`, on its way out. Each row is a grant Frank
+made. Anything not listed can't be reached from a session, and is a request
+to Frank.
+
+| Resource | Access | Since |
+|---|---|---|
+| Container `jetstream` in `euthynasocial` | List and read. `agent-ed` holds Storage Blob Data Reader on that container only. | 2026-12-12 |
+
+To use it, send plain HTTPS requests to
+`https://euthynasocial.blob.core.windows.net/jetstream`, with no
+`Authorization` header and with the header `x-ms-version: 2023-11-03`. The
+answers are Azure Blob Storage's REST API: a listing
+(`?restype=container&comp=list`) is XML, and a blob is its bytes.
+
+- **Azure's libraries and the `az` CLI can't sign in** from a session, since
+  there is nothing in it to sign in with. Use HTTP requests.
+- **Writes and deletes are refused.**
+- **The service doesn't use this.** It reaches storage as `mi-social`. This
+  access is for looking at what the service stored.
+- **What is read stays out of the repository and workflow logs**, like
+  everything else we collect from social media.
+
+Checked from a session on 2026-12-12: a listing answered 200 and a write
+answered 403. The container was empty, so reading a blob is untried.
+
 ## Entra ID
 
 | App registration | Client ID |
