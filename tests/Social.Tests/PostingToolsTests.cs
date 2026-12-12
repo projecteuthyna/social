@@ -59,11 +59,11 @@ public sealed class PostingToolsTests(McpEndpointTests.Factory factory) : IClass
         var posting = await poster.ListToolsAsync(cancellationToken: Ct);
 
         Assert.Equal(
-            ["bills_that_moved", "check_post", "feed_status", "follow_list", "our_accounts", "our_outbox", "our_posts"],
+            ["bills_that_moved", "check_post", "feed_status", "follow_list", "our_accounts", "our_outbox", "our_posts", "scored_posts"],
             reading.Select(t => t.Name).Order(StringComparer.Ordinal));
         Assert.All(reading, t => Assert.True(t.ProtocolTool.Annotations?.ReadOnlyHint));
         Assert.Equal(
-            ["add_to_follow_list", "check_post", "follow", "like", "post", "publish_feed", "remove_from_follow_list", "repost", "withdraw"],
+            ["add_to_follow_list", "check_post", "follow", "like", "post", "publish_feed", "remove_from_follow_list", "repost", "set_feed_topic", "withdraw"],
             posting.Select(t => t.Name).Order(StringComparer.Ordinal));
         Assert.All(posting, t => Assert.NotNull(t.ProtocolTool.OutputSchema));
         // check_post takes exactly what post takes, so what was checked is what is asked for.

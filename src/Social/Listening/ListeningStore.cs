@@ -21,6 +21,39 @@ public sealed record FeedEntry(long Id, string PostUri, string PostDid, string A
 /// </summary>
 public sealed record FeedSignal(string ViewerDid, string PostUri, string Event, string? View, DateTimeOffset At);
 
+/// <summary>Which of the signals Bluesky's app reports say something about whether a post belongs on the feed.</summary>
+public static class ListeningSignals
+{
+    public const string More = "requestMore";
+    public const string Less = "requestLess";
+
+    /// <summary>What a viewer chose from a post's menu: it decides, whatever else they did with the post.</summary>
+    public static readonly IReadOnlySet<string> Asked = new HashSet<string>(StringComparer.Ordinal) { More, Less };
+
+    /// <summary>Every signal that makes a post an example.</summary>
+    public static readonly IReadOnlySet<string> Teaching = new HashSet<string>(StringComparer.Ordinal)
+    {
+        More, Less, "interactionLike", "interactionRepost", "interactionReply", "interactionQuote", "interactionShare",
+    };
+}
+
+/// <summary>
+/// What the scoring made of a post. <paramref name="Vector"/> is the post's
+/// words as the embedding model's numbers, and null when there was nothing to
+/// read: the post was gone, or had no words. <paramref name="Score"/> is above
+/// zero when the post is more like what the feed is for than like what it isn't.
+/// </summary>
+public sealed record PostScore(string PostUri, string Model, float[]? Vector, float? Score, DateTimeOffset At);
+
+/// <summary>A post a viewer's signal says belongs on the feed, or doesn't, with its vector.</summary>
+public sealed record Example(string PostUri, bool More, float[] Vector, DateTimeOffset At);
+
+/// <param name="Waiting">Posts on the feed with no score yet.</param>
+/// <param name="Scored">Posts on the feed with a score.</param>
+/// <param name="Below">Of those, the ones under the line.</param>
+/// <param name="Unread">Posts with nothing to score: gone, or without words.</param>
+public sealed record ScoreCounts(long Waiting, long Scored, long Below, long Unread);
+
 /// <summary>
 /// What listening keeps: the follow list, the feed's entries, the viewers'
 /// signals, and the reader's place in the stream.
@@ -45,8 +78,12 @@ public interface IListeningStore
 
     Task RemoveRepostAsync(string repostUri, CancellationToken cancellationToken);
 
-    /// <summary>Entries newest first, starting after the one at (<paramref name="beforeUs"/>, <paramref name="beforeId"/>) when given.</summary>
-    Task<IReadOnlyList<FeedEntry>> PageAsync(int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken);
+    /// <summary>
+    /// Entries newest first, starting after the one at (<paramref name="beforeUs"/>, <paramref name="beforeId"/>) when given.
+    /// With <paramref name="below"/>, only the posts scored under it; with <paramref name="atLeast"/>, only those scored at or over it.
+    /// </summary>
+    Task<IReadOnlyList<FeedEntry>> PageAsync(
+        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null);
 
     /// <summary>Drops entries older than <paramref name="olderThanUs"/>.</summary>
     Task TrimAsync(long olderThanUs, CancellationToken cancellationToken);
@@ -62,6 +99,35 @@ public interface IListeningStore
     /// <summary>How many signals are kept, by event.</summary>
     Task<IReadOnlyDictionary<string, long>> SignalCountsAsync(CancellationToken cancellationToken);
 
+    /// <summary>Posts on the feed that have no score yet, newest first.</summary>
+    Task<IReadOnlyList<string>> UnscoredAsync(int limit, CancellationToken cancellationToken);
+
+    /// <summary>Keeps scores. A post scored before takes the new one.</summary>
+    Task ScoreAsync(IReadOnlyCollection<PostScore> scores, CancellationToken cancellationToken);
+
+    /// <summary>The scores of these posts, for the ones that have one.</summary>
+    Task<IReadOnlyList<PostScore>> ScoresAsync(IReadOnlyCollection<string> postUris, CancellationToken cancellationToken);
+
+    /// <summary>Every score in the order of its post's address, a batch at a time, starting after <paramref name="afterUri"/>.</summary>
+    Task<IReadOnlyList<PostScore>> ScoresAfterAsync(string? afterUri, int limit, CancellationToken cancellationToken);
+
+    Task<ScoreCounts> ScoreCountsAsync(float line, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The posts viewers' signals speak for, one for each post. "Show more" or
+    /// "show less" decides, the later of them if there are both; without either,
+    /// a like, repost, reply, quote or share says the post belongs.
+    /// </summary>
+    Task<IReadOnlyList<Example>> ExamplesAsync(CancellationToken cancellationToken);
+
+    /// <summary>Drops the scores of posts that are neither on the feed nor an example.</summary>
+    Task TrimScoresAsync(CancellationToken cancellationToken);
+
+    /// <summary>What the feed is for, as it was last set: a JSON document, or null before it has been.</summary>
+    Task<string?> TopicAsync(CancellationToken cancellationToken);
+
+    Task SaveTopicAsync(string doc, CancellationToken cancellationToken);
+
     /// <summary>The reader's place in the stream, in Jetstream's microseconds; null before it has one.</summary>
     Task<long?> CursorAsync(CancellationToken cancellationToken);
 
@@ -75,6 +141,8 @@ public sealed class InMemoryListeningStore : IListeningStore
     private readonly Dictionary<string, Followed> follows = [];
     private readonly List<FeedEntry> entries = [];
     private readonly List<FeedSignal> signals = [];
+    private readonly Dictionary<string, PostScore> scores = new(StringComparer.Ordinal);
+    private string? topic;
     private long nextId = 1;
     private long? cursor;
 
@@ -137,11 +205,14 @@ public sealed class InMemoryListeningStore : IListeningStore
         return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyList<FeedEntry>> PageAsync(int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<FeedEntry>> PageAsync(
+        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null)
     {
         lock (gate)
         {
             return Task.FromResult<IReadOnlyList<FeedEntry>>([.. entries
+                .Where(e => below is not { } line || (scores.GetValueOrDefault(e.PostUri)?.Score is { } score && score < line))
+                .Where(e => atLeast is not { } line || (scores.GetValueOrDefault(e.PostUri)?.Score is { } score && score >= line))
                 .Where(e => beforeUs is not { } us || e.AtUs < us || (e.AtUs == us && e.Id < (beforeId ?? long.MaxValue)))
                 .OrderByDescending(e => e.AtUs).ThenByDescending(e => e.Id).Take(limit)]);
         }
@@ -188,6 +259,97 @@ public sealed class InMemoryListeningStore : IListeningStore
             return Task.FromResult<IReadOnlyDictionary<string, long>>(
                 signals.GroupBy(s => s.Event).ToDictionary(g => g.Key, g => (long)g.Count()));
         }
+    }
+
+    public Task<IReadOnlyList<string>> UnscoredAsync(int limit, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            return Task.FromResult<IReadOnlyList<string>>([.. entries
+                .Where(e => !scores.ContainsKey(e.PostUri))
+                .OrderByDescending(e => e.AtUs).ThenByDescending(e => e.Id).Select(e => e.PostUri).Take(limit)]);
+        }
+    }
+
+    public Task ScoreAsync(IReadOnlyCollection<PostScore> given, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            foreach (var score in given)
+            {
+                scores[score.PostUri] = score;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<PostScore>> ScoresAsync(IReadOnlyCollection<string> postUris, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            return Task.FromResult<IReadOnlyList<PostScore>>([.. postUris.Distinct().Where(scores.ContainsKey).Select(u => scores[u])]);
+        }
+    }
+
+    public Task<IReadOnlyList<PostScore>> ScoresAfterAsync(string? afterUri, int limit, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            return Task.FromResult<IReadOnlyList<PostScore>>([.. scores.Values
+                .Where(s => afterUri is null || string.CompareOrdinal(s.PostUri, afterUri) > 0)
+                .OrderBy(s => s.PostUri, StringComparer.Ordinal).Take(limit)]);
+        }
+    }
+
+    public Task<ScoreCounts> ScoreCountsAsync(float line, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            var found = entries.Select(e => scores.GetValueOrDefault(e.PostUri)).ToList();
+            return Task.FromResult(new ScoreCounts(
+                found.Count(s => s is null), found.Count(s => s?.Score is not null),
+                found.Count(s => s?.Score < line), found.Count(s => s is { Score: null })));
+        }
+    }
+
+    public Task<IReadOnlyList<Example>> ExamplesAsync(CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            return Task.FromResult<IReadOnlyList<Example>>([.. signals
+                .Select((signal, order) => (signal, order))
+                .Where(s => ListeningSignals.Teaching.Contains(s.signal.Event))
+                .GroupBy(s => s.signal.PostUri)
+                .Select(g => g
+                    .OrderByDescending(s => ListeningSignals.Asked.Contains(s.signal.Event))
+                    .ThenByDescending(s => s.signal.At).ThenByDescending(s => s.order).First().signal)
+                .Where(s => scores.GetValueOrDefault(s.PostUri)?.Vector is not null)
+                .Select(s => new Example(s.PostUri, s.Event != ListeningSignals.Less, scores[s.PostUri].Vector!, s.At))
+                .OrderBy(e => e.PostUri, StringComparer.Ordinal)]);
+        }
+    }
+
+    public Task TrimScoresAsync(CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            var kept = entries.Select(e => e.PostUri)
+                .Concat(signals.Where(s => ListeningSignals.Teaching.Contains(s.Event)).Select(s => s.PostUri))
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var gone in scores.Keys.Where(u => !kept.Contains(u)).ToList())
+            {
+                scores.Remove(gone);
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<string?> TopicAsync(CancellationToken cancellationToken) => Task.FromResult(topic);
+
+    public Task SaveTopicAsync(string doc, CancellationToken cancellationToken)
+    {
+        topic = doc;
+        return Task.CompletedTask;
     }
 
     public Task<long?> CursorAsync(CancellationToken cancellationToken) => Task.FromResult(cursor);
@@ -298,17 +460,22 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<FeedEntry>> PageAsync(int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<FeedEntry>> PageAsync(
+        int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null)
     {
         await using var command = database.CreateCommand(
             """
-            select id, post_uri, post_did, actor_did, repost_uri, at_us from feed_entries
-            where $1::bigint is null or (at_us, id) < ($1, $2)
-            order by at_us desc, id desc limit $3
+            select e.id, e.post_uri, e.post_did, e.actor_did, e.repost_uri, e.at_us from feed_entries e
+            where ($1::bigint is null or (e.at_us, e.id) < ($1, $2))
+              and ($4::real is null or exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score < $4))
+              and ($5::real is null or exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score >= $5))
+            order by e.at_us desc, e.id desc limit $3
             """);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)beforeUs ?? DBNull.Value });
         command.Parameters.AddWithValue(beforeId ?? long.MaxValue);
         command.Parameters.AddWithValue(limit);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)below ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)atLeast ?? DBNull.Value });
         var found = new List<FeedEntry>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -367,6 +534,152 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
             counts[reader.GetString(0)] = reader.GetInt64(1);
         }
         return counts;
+    }
+
+    public async Task<IReadOnlyList<string>> UnscoredAsync(int limit, CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand(
+            """
+            select e.post_uri from feed_entries e
+            where not exists (select 1 from post_scores p where p.post_uri = e.post_uri)
+            order by e.at_us desc, e.id desc limit $1
+            """);
+        command.Parameters.AddWithValue(limit);
+        var found = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            found.Add(reader.GetString(0));
+        }
+        return found;
+    }
+
+    public async Task ScoreAsync(IReadOnlyCollection<PostScore> scores, CancellationToken cancellationToken)
+    {
+        if (scores.Count == 0)
+        {
+            return;
+        }
+        // A row for each post: an array of vectors can't have gaps, and a post without words has none.
+        await using var batch = database.CreateBatch();
+        foreach (var score in scores)
+        {
+            var one = new NpgsqlBatchCommand(
+                """
+                insert into post_scores (post_uri, model, vector, score, at) values ($1, $2, $3, $4, $5)
+                on conflict (post_uri) do update set model = excluded.model, vector = excluded.vector, score = excluded.score, at = excluded.at
+                """);
+            one.Parameters.AddWithValue(score.PostUri);
+            one.Parameters.AddWithValue(score.Model);
+            one.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)score.Vector ?? DBNull.Value,
+            });
+            one.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Real, Value = (object?)score.Score ?? DBNull.Value });
+            one.Parameters.AddWithValue(score.At.UtcDateTime);
+            batch.BatchCommands.Add(one);
+        }
+        await batch.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<PostScore>> ScoresAsync(IReadOnlyCollection<string> postUris, CancellationToken cancellationToken)
+    {
+        if (postUris.Count == 0)
+        {
+            return [];
+        }
+        await using var command = database.CreateCommand("select post_uri, model, vector, score, at from post_scores where post_uri = any($1)");
+        command.Parameters.AddWithValue(postUris.ToArray());
+        return await ReadScoresAsync(command, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<PostScore>> ScoresAfterAsync(string? afterUri, int limit, CancellationToken cancellationToken)
+    {
+        // "C" so the order is by bytes, the same whatever the database's own collation.
+        await using var command = database.CreateCommand(
+            """
+            select post_uri, model, vector, score, at from post_scores
+            where $1::text is null or post_uri collate "C" > $1
+            order by post_uri collate "C" limit $2
+            """);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterUri ?? DBNull.Value });
+        command.Parameters.AddWithValue(limit);
+        return await ReadScoresAsync(command, cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<PostScore>> ReadScoresAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var found = new List<PostScore>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            found.Add(new PostScore(
+                reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetFieldValue<float[]>(2),
+                reader.IsDBNull(3) ? null : reader.GetFloat(3), new DateTimeOffset(reader.GetDateTime(4), TimeSpan.Zero)));
+        }
+        return found;
+    }
+
+    public async Task<ScoreCounts> ScoreCountsAsync(float line, CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand(
+            """
+            select count(*) filter (where p.post_uri is null), count(*) filter (where p.score is not null),
+                   count(*) filter (where p.score < $1), count(*) filter (where p.post_uri is not null and p.score is null)
+            from feed_entries e left join post_scores p on p.post_uri = e.post_uri
+            """);
+        command.Parameters.AddWithValue(line);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return new ScoreCounts(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+    }
+
+    public async Task<IReadOnlyList<Example>> ExamplesAsync(CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand(
+            """
+            select distinct on (s.post_uri) s.post_uri, s.event <> $2, p.vector, s.at
+            from feed_signals s join post_scores p on p.post_uri = s.post_uri
+            where s.event = any($1) and p.vector is not null
+            order by s.post_uri, (s.event = any($3)) desc, s.at desc, s.id desc
+            """);
+        command.Parameters.AddWithValue(ListeningSignals.Teaching.ToArray());
+        command.Parameters.AddWithValue(ListeningSignals.Less);
+        command.Parameters.AddWithValue(ListeningSignals.Asked.ToArray());
+        var found = new List<Example>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            found.Add(new Example(
+                reader.GetString(0), reader.GetBoolean(1), reader.GetFieldValue<float[]>(2), new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero)));
+        }
+        return found;
+    }
+
+    public async Task TrimScoresAsync(CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand(
+            """
+            delete from post_scores p
+            where not exists (select 1 from feed_entries e where e.post_uri = p.post_uri)
+              and not exists (select 1 from feed_signals s where s.post_uri = p.post_uri and s.event = any($1))
+            """);
+        command.Parameters.AddWithValue(ListeningSignals.Teaching.ToArray());
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<string?> TopicAsync(CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand("select doc::text from feed_topic where id = 1");
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
+    }
+
+    public async Task SaveTopicAsync(string doc, CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand(
+            "insert into feed_topic (id, doc) values (1, $1::jsonb) on conflict (id) do update set doc = excluded.doc");
+        command.Parameters.AddWithValue(doc);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<long?> CursorAsync(CancellationToken cancellationToken)

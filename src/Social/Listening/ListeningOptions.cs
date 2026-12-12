@@ -50,4 +50,13 @@ public sealed class ListeningOptions
 
     /// <summary>How often the follow list is read again from the database.</summary>
     public TimeSpan FollowsRefresh { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>The record key of Euthyna Not, the feed of the posts the scoring would leave out.</summary>
+    public string NotFeedKey { get; set; } = "euthyna-not";
+
+    /// <summary>The folder the embedding model's files are in: under the service's own folder unless a full path.</summary>
+    public string ModelFolder { get; set; } = "model";
+
+    /// <summary>How often the service looks for posts on the feed that have no score yet.</summary>
+    public TimeSpan ScoreEvery { get; set; } = TimeSpan.FromSeconds(5);
 }

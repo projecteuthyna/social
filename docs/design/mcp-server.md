@@ -51,9 +51,9 @@ cover.
 
 | Role | Tools |
 |---|---|
-| `Social.Read` | The tools that read: `bills_that_moved`, and `our_accounts`, `our_outbox`, `our_posts` and `check_post`, and `follow_list` and `feed_status`. |
+| `Social.Read` | The tools that read: `bills_that_moved`, and `our_accounts`, `our_outbox`, `our_posts` and `check_post`, and `follow_list`, `feed_status` and `scored_posts`. |
 | `Social.Images.Write` | The tools that make images and set a story's card. See [images.md](images.md). |
-| `Social.Posts.Write` | The tools that act on our social accounts: `post`, `repost`, `like`, `follow` and `withdraw`, and `check_post`. See [posting.md](posting.md). And the tools that change the follow list and publish the feed: `add_to_follow_list`, `remove_from_follow_list` and `publish_feed`. See [listening.md](listening.md). |
+| `Social.Posts.Write` | The tools that act on our social accounts: `post`, `repost`, `like`, `follow` and `withdraw`, and `check_post`. See [posting.md](posting.md). And the tools that change the follow list, publish the feeds and say what the feed is for: `add_to_follow_list`, `remove_from_follow_list`, `publish_feed` and `set_feed_topic`. See [listening.md](listening.md). |
 
 - No token: 401, pointing to `/.well-known/oauth-protected-resource/mcp`,
   which names the service itself as the authorization server and the scope

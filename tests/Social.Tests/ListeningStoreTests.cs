@@ -118,6 +118,130 @@ public abstract class ListeningStoreTests
 
         Assert.Equal(1_797_000_000_000_500, await Store.CursorAsync(Ct));
     }
+
+    private static readonly DateTimeOffset At = new(2026, 12, 12, 15, 0, 0, TimeSpan.Zero);
+
+    private static PostScore Score(string uri, float? score, float first = 1) =>
+        new(uri, "made-up-model", score is null ? null : [first, 0.5f, -0.25f], score, At);
+
+    private static FeedSignal Signal(string uri, string happened, int minute) =>
+        new("did:plc:viewer", uri, happened, "feed", At.AddMinutes(minute));
+
+    [Fact]
+    public async Task A_post_waits_for_a_score_until_it_has_one_and_a_later_score_replaces_it()
+    {
+        Needs();
+        await Store.AddAsync(Entry(Events.Rep, "p1", 100), Ct);
+        await Store.AddAsync(Entry(Events.Rep, "p2", 200), Ct);
+        await Store.AddAsync(Entry(Events.Rep, "p3", 300), Ct);
+        var (p1, p2, p3) = (Events.PostUri(Events.Rep, "p1"), Events.PostUri(Events.Rep, "p2"), Events.PostUri(Events.Rep, "p3"));
+
+        Assert.Equal([p3, p2], await Store.UnscoredAsync(2, Ct));
+        await Store.ScoreAsync([Score(p1, 0.25f), Score(p2, null)], Ct);
+        await Store.ScoreAsync([Score(p1, -0.5f, 0.75f)], Ct);
+
+        Assert.Equal([p3], await Store.UnscoredAsync(10, Ct));
+        var kept = (await Store.ScoresAsync([p1, p2, p3, p1], Ct)).OrderBy(s => s.PostUri).ToList();
+        Assert.Equal([p1, p2], kept.Select(s => s.PostUri));
+        Assert.Equal(-0.5f, kept[0].Score);
+        Assert.Equal([0.75f, 0.5f, -0.25f], kept[0].Vector!);
+        Assert.Equal("made-up-model", kept[0].Model);
+        Assert.Equal(At, kept[0].At);
+        Assert.Null(kept[1].Score);
+        Assert.Null(kept[1].Vector);
+        Assert.Equal(new ScoreCounts(1, 1, 1, 1), await Store.ScoreCountsAsync(0, Ct));
+        Assert.Equal(new ScoreCounts(1, 1, 0, 1), await Store.ScoreCountsAsync(-0.75f, Ct));
+    }
+
+    [Fact]
+    public async Task A_page_can_be_only_the_posts_scored_under_a_line_or_only_those_at_or_over_it()
+    {
+        Needs();
+        foreach (var (rkey, us) in new[] { ("p1", 100), ("p2", 200), ("p3", 300), ("p4", 400), ("p5", 500) })
+        {
+            await Store.AddAsync(Entry(Events.Rep, rkey, us), Ct);
+        }
+        string Uri(string rkey) => Events.PostUri(Events.Rep, rkey);
+        await Store.ScoreAsync([Score(Uri("p1"), -0.25f), Score(Uri("p2"), 0.25f), Score(Uri("p3"), -0.5f), Score(Uri("p4"), null)], Ct);
+
+        var under = await Store.PageAsync(1, null, null, Ct, below: 0);
+        var next = await Store.PageAsync(5, under[0].AtUs, under[0].Id, Ct, below: 0);
+        var over = await Store.PageAsync(5, null, null, Ct, atLeast: 0);
+        var every = await Store.PageAsync(5, null, null, Ct);
+
+        // A post with no score, or with nothing to score, is on neither side.
+        Assert.Equal([Uri("p3")], under.Select(e => e.PostUri));
+        Assert.Equal([Uri("p1")], next.Select(e => e.PostUri));
+        Assert.Equal([Uri("p2")], over.Select(e => e.PostUri));
+        Assert.Equal(5, every.Count);
+    }
+
+    [Fact]
+    public async Task The_examples_are_the_scored_posts_viewers_marked_and_what_was_chosen_from_the_menu_decides()
+    {
+        Needs();
+        string Uri(string rkey) => Events.PostUri(Events.Rep, rkey);
+        await Store.ScoreAsync(
+            [Score(Uri("liked"), 0.25f), Score(Uri("changed"), 0.25f), Score(Uri("back"), 0.25f), Score(Uri("seen"), 0.25f), Score(Uri("silent"), null)], Ct);
+        await Store.SignalAsync(
+        [
+            Signal(Uri("liked"), "interactionLike", 1),
+            Signal(Uri("changed"), "requestLess", 2), Signal(Uri("changed"), "interactionRepost", 3),
+            Signal(Uri("back"), "requestLess", 4), Signal(Uri("back"), "requestMore", 5),
+            Signal(Uri("seen"), "interactionSeen", 6), Signal(Uri("seen"), "clickthroughItem", 7),
+            Signal(Uri("silent"), "requestLess", 8), Signal(Uri("unscored"), "requestMore", 9),
+        ], Ct);
+
+        var examples = (await Store.ExamplesAsync(Ct)).OrderBy(e => e.PostUri).ToList();
+
+        Assert.Equal(
+            [(Uri("back"), true), (Uri("changed"), false), (Uri("liked"), true)],
+            examples.Select(e => (e.PostUri, e.More)));
+        Assert.Equal([1f, 0.5f, -0.25f], examples[0].Vector);
+        Assert.Equal(At.AddMinutes(5), examples[0].At);
+    }
+
+    [Fact]
+    public async Task A_score_is_dropped_once_its_post_is_off_the_feed_unless_a_viewer_marked_it()
+    {
+        Needs();
+        string Uri(string rkey) => Events.PostUri(Events.Rep, rkey);
+        await Store.AddAsync(Entry(Events.Rep, "on", 100), Ct);
+        await Store.ScoreAsync([Score(Uri("on"), 0.25f), Score(Uri("marked"), 0.25f), Score(Uri("seen"), 0.25f), Score(Uri("gone"), 0.25f)], Ct);
+        await Store.SignalAsync([Signal(Uri("marked"), "requestLess", 1), Signal(Uri("seen"), "interactionSeen", 2)], Ct);
+
+        await Store.TrimScoresAsync(Ct);
+
+        Assert.Equal(
+            [Uri("marked"), Uri("on")],
+            (await Store.ScoresAsync([Uri("on"), Uri("marked"), Uri("seen"), Uri("gone")], Ct)).Select(s => s.PostUri).Order());
+    }
+
+    [Fact]
+    public async Task Every_score_can_be_read_a_batch_at_a_time()
+    {
+        Needs();
+        var uris = Enumerable.Range(0, 5).Select(i => Events.PostUri(Events.Rep, $"p{i}")).ToList();
+        await Store.ScoreAsync([.. uris.Select(u => Score(u, 0.25f))], Ct);
+
+        var first = await Store.ScoresAfterAsync(null, 2, Ct);
+        var second = await Store.ScoresAfterAsync(first[^1].PostUri, 2, Ct);
+        var third = await Store.ScoresAfterAsync(second[^1].PostUri, 2, Ct);
+
+        Assert.Equal(uris, first.Concat(second).Concat(third).Select(s => s.PostUri));
+    }
+
+    [Fact]
+    public async Task The_topic_is_kept_as_it_was_last_set()
+    {
+        Needs();
+
+        Assert.Null(await Store.TopicAsync(Ct));
+        await Store.SaveTopicAsync("""{"line":0,"more":[]}""", Ct);
+        await Store.SaveTopicAsync("""{"line":0.25,"more":[]}""", Ct);
+
+        Assert.Equal(0.25, System.Text.Json.Nodes.JsonNode.Parse((await Store.TopicAsync(Ct))!)!["line"]!.GetValue<double>());
+    }
 }
 
 public sealed class InMemoryListeningStoreTests : ListeningStoreTests
@@ -149,7 +273,7 @@ public sealed class PostgresListeningStoreTests : ListeningStoreTests, IAsyncLif
         source = NpgsqlDataSource.Create(Database);
         store = new PostgresListeningStore(source);
         await store.PrepareAsync(Ct);
-        await using var clear = source.CreateCommand("truncate follow_list, feed_entries, feed_signals, listening_state");
+        await using var clear = source.CreateCommand("truncate follow_list, feed_entries, feed_signals, listening_state, post_scores, feed_topic");
         await clear.ExecuteNonQueryAsync(Ct);
     }
 

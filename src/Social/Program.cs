@@ -132,6 +132,11 @@ builder.Services.AddSingleton<Listener>();
 builder.Services.AddSingleton<IDidKeys, DidKeys>();
 builder.Services.AddSingleton<FeedViewers>();
 builder.Services.AddSingleton<Feed>();
+// Scoring: an embedding model in the process reads each post on the feed and
+// says whether it is like what the feed is for. Nothing is filtered by it yet.
+builder.Services.AddSingleton<IEmbedder, OnnxEmbedder>();
+builder.Services.AddSingleton<Scorer>();
+builder.Services.AddHostedService<ScoringWorker>();
 builder.Services.AddHostedService<JetstreamReader>();
 
 // The MCP server: stateless, so any request can go to any replica.
