@@ -84,20 +84,27 @@ public abstract class ListeningStoreTests
     }
 
     [Fact]
-    public async Task A_viewers_latest_signal_on_a_post_is_the_one_kept()
+    public async Task Signals_are_kept_as_they_come_and_counted_by_event()
     {
         Needs();
         var at = new DateTimeOffset(2026, 12, 12, 15, 0, 0, TimeSpan.Zero);
         var (first, second) = (Events.PostUri(Events.Rep, "p1"), Events.PostUri(Events.Rep, "p2"));
 
-        Assert.Equal((0, 0), await Store.SignalCountsAsync(Ct));
+        Assert.Empty(await Store.SignalCountsAsync(Ct));
         await Store.SignalAsync([], Ct);
-        await Store.SignalAsync([new("did:plc:viewer", first, true, at), new("did:plc:viewer", second, true, at)], Ct);
-        await Store.SignalAsync([new("did:plc:another", first, true, at)], Ct);
-        // A change of mind, twice in one batch: the last stands.
-        await Store.SignalAsync([new("did:plc:viewer", first, true, at.AddMinutes(1)), new("did:plc:viewer", first, false, at.AddMinutes(2))], Ct);
+        await Store.SignalAsync([new("did:plc:viewer", first, "interactionSeen", at), new("did:plc:viewer", second, "interactionSeen", at)], Ct);
+        await Store.SignalAsync([new("did:plc:another", first, "requestMore", at)], Ct);
+        // Seen again, and a change of mind: each is kept, and nothing is replaced.
+        await Store.SignalAsync(
+            [
+                new("did:plc:viewer", first, "interactionSeen", at.AddMinutes(1)),
+                new("did:plc:viewer", first, "requestMore", at.AddMinutes(1)),
+                new("did:plc:viewer", first, "requestLess", at.AddMinutes(2)),
+            ], Ct);
 
-        Assert.Equal((2, 1), await Store.SignalCountsAsync(Ct));
+        Assert.Equal(
+            [("interactionSeen", 3L), ("requestLess", 1L), ("requestMore", 2L)],
+            (await Store.SignalCountsAsync(Ct)).OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => (c.Key, c.Value)));
     }
 
     [Fact]

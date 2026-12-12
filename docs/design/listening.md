@@ -13,9 +13,10 @@ Two things, both built from one reading of Bluesky's public stream of posts:
   any other, that shows the posts of the accounts on a follow list we keep.
 
 Nothing here ranks, scores or filters posts. The feed is the followed
-accounts' posts in the order they were made. A viewer can mark a post "show
-more like this" or "show less like this" in the Bluesky app, and the service
-keeps those marks; they change nothing on the feed yet.
+accounts' posts in the order they were made. The Bluesky app reports what a
+viewer does with the feed's posts, including "show more like this" and "show
+less like this", and the service keeps those signals; they change nothing on
+the feed yet.
 
 ## Reading the stream
 
@@ -154,31 +155,38 @@ With no viewers set, everyone gets an empty feed.
 The feed's record says the service accepts interactions. For a feed that
 says so, the Bluesky app adds "Show more like this" and "Show less like
 this" to a post's menu, and reports what viewers do with the feed's posts to
-the service in batches: those two choices, and also which posts were seen,
-opened, liked, reposted, replied to and shared.
+the service in batches. The service keeps every one:
 
-The service keeps the two choices and reads nothing else in a batch. What a
-viewer looked at or opened is theirs, and nobody asked the service for it.
-
-| Kept | |
+| Event | The viewer |
 |---|---|
-| The viewer | Their DID. |
-| The post | Its address. |
-| The signal | More, or less. |
-| When | The time the service received it. |
+| `requestMore`, `requestLess` | Chose "Show more like this" or "Show less like this". |
+| `interactionSeen` | Had the post on screen. |
+| `clickthroughItem`, `clickthroughAuthor`, `clickthroughReposter`, `clickthroughEmbed` | Opened the post, its author, the account that reposted it, or what it embeds. |
+| `interactionLike`, `interactionRepost`, `interactionReply`, `interactionQuote`, `interactionShare` | Liked, reposted, replied to, quoted or shared the post. |
+
+Bluesky can add events. Any event named the way these are is kept under its
+name, so a new one isn't lost before the service knows what it means.
+
+For each signal the service keeps the viewer's DID, the post's address, the
+event, and the time the service received it.
 
 - A signal is kept only from a viewer the feed shows posts to, checked the
   same way: a token the viewer's account signed, for this service and for
   this call. Anyone else gets the same empty answer, and nothing of theirs is
   kept.
-- One signal is kept for a viewer and a post. Choosing again replaces it.
+- Signals are kept as they come. A post seen twice is two signals, and a
+  "less" after a "more" leaves both, in order.
 - A signal outlives the post's seven days on the feed, and the account's
-  place on the follow list: it is a judgement of the post, not of the feed.
+  place on the follow list: it is about the post, not the feed. Nothing
+  deletes a signal.
 - A batch over 256 KB is refused.
 
+The signals are a record of what named people looked at and did. They stay
+in the database: none goes in this repository or a log.
+
 The signals change nothing yet. The feed is still every followed account's
-posts in order. `feed_status` counts them, which is how to tell that the app
-is sending them; no tool reads them one by one.
+posts in order. `feed_status` counts them by event, which is how to tell
+that the app is sending them; no tool reads them one by one.
 
 ### Publishing
 
@@ -192,7 +200,7 @@ person has agreed to.
 
 `feed_status` reports whether the reader is connected and how far behind it
 is, when the archive was last written, how many accounts and posts the feed
-has, how many viewers are set, how many signals of each kind are kept, and
+has, how many viewers are set, how many signals are kept by event, and
 whether Bluesky has the record, can reach the service it names, and has been
 told the service accepts interactions. A record published before the service
 took signals doesn't say so until it is published again.
@@ -204,7 +212,7 @@ took signals doesn't say so until it is published again.
 | Blob container `jetstream` | The archive. |
 | Postgres `follow_list` | The accounts followed. |
 | Postgres `feed_entries` | The pointers on the feed, at most seven days of them. |
-| Postgres `feed_signals` | Viewers' "more" and "less", one for a viewer and a post. |
+| Postgres `feed_signals` | What viewers did with the feed's posts, a row for each signal. |
 | Postgres `listening_state` | The reader's place in the stream. |
 
 The firehose never passes through Postgres. Only the followed accounts'
@@ -237,8 +245,8 @@ managed identity, and the feed as the Bluesky app draws it.
 
 Signals are tested against made-up requests in the shape of Bluesky's
 `sendInteractions` schema. Not checked until deployed: that the app
-shows the two menu items on this feed, and that its requests reach the
-service signed as the tests assume.
+shows the two menu items on this feed, which events it sends, and that its
+requests reach the service signed as the tests assume.
 
 ## Not built
 

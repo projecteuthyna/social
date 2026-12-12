@@ -16,9 +16,10 @@ public sealed class Feed(
     IOptions<ListeningOptions> options, IOptions<PostingOptions> posting, TimeProvider time)
 {
     public const string Collection = "app.bsky.feed.generator";
-    public const string RequestMore = "app.bsky.feed.defs#requestMore";
-    public const string RequestLess = "app.bsky.feed.defs#requestLess";
+    /// <summary>What every event Bluesky's app reports starts with; the rest is its name, such as requestMore.</summary>
+    public const string Events = "app.bsky.feed.defs#";
     private const int MaxPostUri = 512;
+    private const int MaxEvent = 64;
     private static readonly TimeSpan KeepViewers = TimeSpan.FromHours(1);
 
     private readonly SemaphoreSlim resolving = new(1, 1);
@@ -110,9 +111,10 @@ public sealed class Feed(
     }
 
     /// <summary>
-    /// Keeps what a viewer told the app about posts: "show more like this" and
-    /// "show less like this". Everything else the app reports, such as which
-    /// posts were seen or opened, is left unread. Returns how many were kept.
+    /// Keeps what the app reports a viewer did with posts: "show more like
+    /// this" and "show less like this", and which posts were seen, opened,
+    /// liked, reposted, replied to, quoted and shared. Bluesky can add events,
+    /// so any event named the way its own are is kept. Returns how many were.
     /// </summary>
     public async Task<int> SignalAsync(string viewerDid, JsonNode? body, CancellationToken cancellationToken)
     {
@@ -121,16 +123,12 @@ public sealed class Feed(
         {
             foreach (var interaction in interactions)
             {
-                bool? more = interaction.Text("event") switch
-                {
-                    RequestMore => true,
-                    RequestLess => false,
-                    _ => null,
-                };
-                if (more is { } wanted && interaction.Text("item") is { Length: <= MaxPostUri } post
+                if (interaction.Text("event") is { } named && named.StartsWith(Events, StringComparison.Ordinal)
+                    && named[Events.Length..] is { Length: > 0 and <= MaxEvent } happened && happened.All(char.IsAsciiLetterOrDigit)
+                    && interaction.Text("item") is { Length: <= MaxPostUri } post
                     && post.StartsWith("at://did:", StringComparison.Ordinal) && post.Contains("/app.bsky.feed.post/", StringComparison.Ordinal))
                 {
-                    signals.Add(new FeedSignal(viewerDid, post, wanted, time.GetUtcNow()));
+                    signals.Add(new FeedSignal(viewerDid, post, happened, time.GetUtcNow()));
                 }
             }
         }

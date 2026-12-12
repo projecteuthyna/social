@@ -246,15 +246,18 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
         })]),
     }.ToJsonString();
 
-    private async Task<(long More, long Less)> Signals()
+    /// <summary>The signals feed_status counts, as "event count" in the order of the events' names.</summary>
+    private async Task<string[]> Signals()
     {
         await using var client = await Connect("Social.Read");
         var signals = (await Call(client, "feed_status")).GetProperty("signals");
-        return (signals.GetProperty("more").GetInt64(), signals.GetProperty("less").GetInt64());
+        var byEvent = signals.GetProperty("byEvent").EnumerateObject().Select(e => $"{e.Name} {e.Value.GetInt64()}").ToArray();
+        Assert.Equal(signals.GetProperty("total").GetInt64(), signals.GetProperty("byEvent").EnumerateObject().Sum(e => e.Value.GetInt64()));
+        return byEvent;
     }
 
     [Fact]
-    public async Task The_viewers_more_and_less_are_kept_and_nothing_else_they_did()
+    public async Task What_the_viewer_did_with_the_feeds_posts_is_kept_by_event()
     {
         var token = key.Token(Viewer, Us, Now.AddMinutes(1), call: FeedViewers.Interactions);
 
@@ -264,15 +267,22 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
             (Events.PostUri(Events.Rep, "p3"), "requestLess"),
             (Events.PostUri(Events.Rep, "p4"), "interactionSeen"),
             (Events.PostUri(Events.Rep, "p5"), "interactionLike"),
+            (Events.PostUri(Events.Rep, "p5"), "clickthroughItem"),
+            (Events.PostUri(Events.Rep, "p5"), "anEventBlueskyAddsLater"),
+            (Events.PostUri(Events.Rep, "p5"), "not an event"),
             ("https://example.com/not-a-post", "requestMore")));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("{}", await response.Content.ReadAsStringAsync(Ct));
-        Assert.Equal((1, 2), await Signals());
+        Assert.Equal(
+            ["anEventBlueskyAddsLater 1", "clickthroughItem 1", "interactionLike 1", "interactionSeen 1", "requestLess 2", "requestMore 1"],
+            await Signals());
 
-        // A change of mind replaces the earlier signal.
-        await Send(token, Interactions((Events.PostUri(Events.Rep, "p2"), "requestMore")));
-        Assert.Equal((2, 1), await Signals());
+        // A change of mind is one more signal: the earlier one stays.
+        await Send(token, Interactions((Events.PostUri(Events.Rep, "p2"), "requestMore"), (Events.PostUri(Events.Rep, "p4"), "interactionSeen")));
+        Assert.Equal(
+            ["anEventBlueskyAddsLater 1", "clickthroughItem 1", "interactionLike 1", "interactionSeen 2", "requestLess 2", "requestMore 2"],
+            await Signals());
     }
 
     [Fact]
@@ -294,7 +304,7 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
             Assert.Equal("{}", await response.Content.ReadAsStringAsync(Ct));
         }
 
-        Assert.Equal((0, 0), await Signals());
+        Assert.Empty(await Signals());
     }
 
     [Fact]
@@ -306,8 +316,8 @@ public sealed class FeedEndpointTests : IClassFixture<McpEndpointTests.Factory>,
         Assert.Equal(HttpStatusCode.BadRequest, (await Send(token, "")).StatusCode);
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await Send(token, new string(' ', 300 * 1024))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Send(token, "[]")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await Send(token, """{"interactions":[7,null,{"item":7,"event":"app.bsky.feed.defs#requestMore"},{"event":"app.bsky.feed.defs#requestMore"}]}""")).StatusCode);
-        Assert.Equal((0, 0), await Signals());
+        Assert.Equal(HttpStatusCode.OK, (await Send(token, """{"interactions":[7,null,{"item":7,"event":"app.bsky.feed.defs#requestMore"},{"event":"app.bsky.feed.defs#requestMore"},{"item":"at://did:plc:rep/app.bsky.feed.post/p1","event":"elsewhere#requestMore"},{"item":"at://did:plc:rep/app.bsky.feed.post/p1"}]}""")).StatusCode);
+        Assert.Empty(await Signals());
     }
 
     [Fact]

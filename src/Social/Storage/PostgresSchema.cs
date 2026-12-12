@@ -56,12 +56,14 @@ public static class PostgresSchema
         """,
         """
         create table feed_signals (
+            id bigint generated always as identity primary key,
             viewer_did text not null,
             post_uri text not null,
-            more boolean not null,
-            at timestamptz not null,
-            primary key (viewer_did, post_uri)
+            event text not null,
+            at timestamptz not null
         );
+        create index feed_signals_post on feed_signals (post_uri);
+        create index feed_signals_event on feed_signals (event, at desc);
         """,
     ];
 
