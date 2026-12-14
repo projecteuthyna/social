@@ -5,3 +5,5 @@
 docs
 tests
 *.md
+**/node_modules
+src/Social/wwwroot/desk

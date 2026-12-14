@@ -14,6 +14,7 @@ on:
       - src/**
       - tests/**
       - scripts/**
+      - design-system/**
       - Dockerfile
       - .dockerignore
       - global.json
@@ -26,6 +27,7 @@ on:
       - src/**
       - tests/**
       - scripts/**
+      - design-system/**
       - Dockerfile
       - .dockerignore
       - global.json

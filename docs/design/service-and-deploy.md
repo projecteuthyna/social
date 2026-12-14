@@ -19,7 +19,9 @@ Tests use xUnit v3 on Microsoft.Testing.Platform (`dotnet test --solution
 Social.slnx`). The runtime image is the chiseled ASP.NET one: no shell or
 package manager, and a non-root user. The image also carries the embedding
 model that scores the feed's posts, which the build fetches and checks by
-hash (see [listening.md](listening.md#the-model)).
+hash (see [listening.md](listening.md#the-model)), and the Social Desk's
+pages, which a Node stage of the build type-checks and bundles from
+`src/desk/` (see [social-desk.md](social-desk.md)).
 
 ## Deploy
 
@@ -34,7 +36,7 @@ hash (see [listening.md](listening.md#the-model)).
   waits until `/healthz` reports the new commit, and fails if it doesn't within
   five minutes.
 
-"Changes the service" means a path under `src/`, `tests/` or `scripts/`, the Dockerfile,
+"Changes the service" means a path under `src/`, `tests/`, `scripts/` or `design-system/`, the Dockerfile,
 the build settings (`global.json`, `Directory.Build.props`, `Social.slnx`,
 `.dockerignore`), or the workflow itself. A change to docs alone runs nothing.
 To redeploy without a change, run the workflow by hand from `main`.
@@ -67,7 +69,10 @@ and `az` runs with `--output none` so the app's configuration isn't printed.
 - `GET /.well-known/oauth-protected-resource/mcp`: the MCP server's
   protected-resource metadata, which a 401 from `/mcp` points to.
 
-`/healthz` and `/` are open; everything else that touches Euthyna's data
+- `/desk/`: the Social Desk, the pages for people, and `/desk/api`, what
+  they ask the service for. See [social-desk.md](social-desk.md).
+
+`/healthz`, `/` and the desk's pages are open; everything else that touches Euthyna's data
 needs a token.
 
 ## The database

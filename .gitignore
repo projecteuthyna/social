@@ -1,2 +1,5 @@
 bin/
 obj/
+node_modules/
+# The desk's pages are built from src/desk into here.
+src/Social/wwwroot/desk/

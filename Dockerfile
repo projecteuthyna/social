@@ -1,3 +1,12 @@
+# The Social Desk's pages: built from src/desk with the design system's tokens and fonts.
+FROM node:22-slim AS desk
+WORKDIR /src
+COPY src/desk/package.json src/desk/package-lock.json src/desk/
+RUN cd src/desk && npm ci
+COPY design-system/ design-system/
+COPY src/desk/ src/desk/
+RUN cd src/desk && npm run check && npm run build -- --out /desk
+
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 COPY global.json Directory.Build.props ./
@@ -15,6 +24,7 @@ RUN scripts/fetch-model.sh /app/model
 FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled
 WORKDIR /app
 COPY --from=build /app .
+COPY --from=desk /desk wwwroot/desk
 
 # The commit the image was built from, reported by /healthz.
 ARG VERSION=dev
