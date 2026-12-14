@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using Social.Commissioning;
+using Social.Desk;
 using Npgsql;
 using Social.Images;
 using Social.Listening;
@@ -141,6 +142,8 @@ builder.Services.AddHostedService<JetstreamReader>();
 
 // The MCP server: stateless, so any request can go to any replica.
 builder.Services.AddMcpAccess(builder.Configuration);
+// The Social Desk: the pages a person works in, and what they ask the service for.
+builder.Services.AddDesk(builder.Configuration);
 builder.Services
     .AddMcpServer(o =>
     {
@@ -175,9 +178,11 @@ var app = builder.Build();
 app.UseForwardedHeaders();
 app.Use(async (context, next) =>
 {
-    context.Response.Headers.CacheControl = "no-store";
+    // The desk's script, styles and fonts may be kept, and are checked on each use; nothing else is.
+    context.Response.Headers.CacheControl = context.Request.Path.StartsWithSegments("/desk/assets") ? "no-cache" : "no-store";
     await next(context);
 });
+app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -187,10 +192,13 @@ app.MapGet("/", () => new
     description = "Project Euthyna's social media platform",
     version,
     mcp = "/mcp",
+    desk = "/desk/",
 });
 app.MapGet("/healthz", () => new { status = "ok", version });
 app.MapFeed();
 app.MapMcpSignIn(app.Services.GetRequiredService<McpAccessOptions>());
+app.MapDeskPages(app.Services.GetRequiredService<McpAccessOptions>(), version);
+app.MapDeskApi();
 app.MapMcp("/mcp").RequireAuthorization(McpAccess.Policy);
 
 app.Run();
