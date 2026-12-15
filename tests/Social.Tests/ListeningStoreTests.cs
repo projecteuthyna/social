@@ -272,6 +272,64 @@ public abstract class ListeningStoreTests
 
         Assert.Equal(0.25, System.Text.Json.Nodes.JsonNode.Parse((await Store.TopicAsync(Ct))!)!["line"]!.GetValue<double>());
     }
+
+    [Fact]
+    public async Task The_desks_views_divide_the_feed_by_score_and_kind_and_marks_are_the_latest_chosen()
+    {
+        Needs();
+        await Store.FollowAsync([Account(Events.Rep) with { Kind = AccountKinds.Member }, Account(Events.Reporter) with { Kind = AccountKinds.News }], Ct);
+        var at = new DateTimeOffset(2026, 12, 12, 15, 0, 0, TimeSpan.Zero);
+        string[] keys = ["high", "near-over", "near-under", "low", "waiting"];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            await Store.AddAsync(Entry(Events.Reporter, keys[i], 100 + i), Ct);
+        }
+        await Store.AddAsync(Entry(Events.Rep, "member-low", 200), Ct);
+        string Uri(string key) => Events.PostUri(Events.Reporter, key);
+        var member = Events.PostUri(Events.Rep, "member-low");
+        await Store.ScoreAsync(
+        [
+            new PostScore(Uri("high"), "m", [1f], 0.3f, at), new PostScore(Uri("near-over"), "m", [1f], 0.02f, at),
+            new PostScore(Uri("near-under"), "m", [1f], -0.02f, at), new PostScore(Uri("low"), "m", [1f], -0.3f, at),
+            new PostScore(member, "m", [1f], -0.3f, at),
+        ], Ct);
+
+        async Task<string[]> Page(DeskView view, bool unmarkedOnly = false) =>
+            [.. (await Store.DeskPageAsync(view, 0f, 0.05f, unmarkedOnly, 10, null, null, Ct)).Select(e => e.PostUri)];
+
+        // A post waiting for its score and a member's post are kept; the member's is never borderline or left out.
+        Assert.Equal([member, Uri("waiting"), Uri("near-over"), Uri("high")], await Page(DeskView.Kept));
+        Assert.Equal([Uri("low"), Uri("near-under")], await Page(DeskView.LeftOut));
+        Assert.Equal([Uri("near-under"), Uri("near-over")], await Page(DeskView.Borderline));
+
+        await Store.SignalAsync(
+        [
+            new FeedSignal("entra:made-up", Uri("high"), ListeningSignals.Less, "desk", at),
+            new FeedSignal("entra:made-up", Uri("high"), ListeningSignals.More, "desk", at.AddMinutes(1)),
+            new FeedSignal("entra:made-up", Uri("near-over"), ListeningSignals.Less, "desk", at),
+            new FeedSignal("entra:made-up", Uri("low"), ListeningSignals.More, "desk", at),
+            new FeedSignal("entra:made-up", Uri("low"), ListeningSignals.Cleared, "desk", at.AddMinutes(1)),
+            // Seeing or liking a post is no mark.
+            new FeedSignal("did:plc:viewer", Uri("near-under"), "interactionLike", "feed", at),
+        ], Ct);
+
+        var marks = await Store.MarksAsync([Uri("high"), Uri("near-over"), Uri("near-under"), Uri("low"), member], Ct);
+        Assert.Equal(2, marks.Count);
+        Assert.Equal(ListeningSignals.More, marks[Uri("high")]);
+        Assert.Equal(ListeningSignals.Less, marks[Uri("near-over")]);
+        Assert.Equal([member, Uri("waiting")], await Page(DeskView.Kept, unmarkedOnly: true));
+        Assert.Equal([Uri("low"), Uri("near-under")], await Page(DeskView.LeftOut, unmarkedOnly: true));
+        Assert.Equal(
+            new DeskCounts(new ViewCount(4, 2), new ViewCount(2, 2), new ViewCount(2, 1)),
+            await Store.DeskCountsAsync(0f, 0.05f, Ct));
+        // A mark taken back makes the post no example; a like still does, where nothing was chosen.
+        Assert.Equal(
+            [(Uri("high"), true), (Uri("near-over"), false), (Uri("near-under"), true)],
+            (await Store.ExamplesAsync(Ct)).Select(e => (e.PostUri, e.More)).OrderBy(e => e.PostUri, StringComparer.Ordinal));
+        var page = await Store.DeskPageAsync(DeskView.Kept, 0f, 0.05f, false, 2, null, null, Ct);
+        var rest = await Store.DeskPageAsync(DeskView.Kept, 0f, 0.05f, false, 2, page[^1].AtUs, page[^1].Id, Ct);
+        Assert.Equal([Uri("near-over"), Uri("high")], rest.Select(e => e.PostUri));
+    }
 }
 
 public sealed class InMemoryListeningStoreTests : ListeningStoreTests

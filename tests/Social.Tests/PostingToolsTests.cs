@@ -16,13 +16,14 @@ public sealed class PostingToolsTests(McpEndpointTests.Factory factory) : IClass
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private async Task<McpClient> Connect(string roles = $"{Read},{Write}")
+    private async Task<McpClient> Connect(string roles = $"{Read},{Write}", McpEndpointTests.Factory? on = null)
     {
-        factory.World.Handles["projecteuthyna.com"] = "did:plc:7zuwz6y53rxw5g3bm7qo4sgt";
-        factory.World.Handles["rep.example.com"] = "did:plc:rep";
-        factory.World.Pages[Story] = FakeWorld.Page("A made-up story", image: "https://projecteuthyna.com/cards/made-up.png");
-        factory.World.Pictures["https://projecteuthyna.com/cards/made-up.png"] = new byte[2048];
-        var http = factory.CreateClient();
+        var host = on ?? factory;
+        host.World.Handles["projecteuthyna.com"] = "did:plc:7zuwz6y53rxw5g3bm7qo4sgt";
+        host.World.Handles["rep.example.com"] = "did:plc:rep";
+        host.World.Pages[Story] = FakeWorld.Page("A made-up story", image: "https://projecteuthyna.com/cards/made-up.png");
+        host.World.Pictures["https://projecteuthyna.com/cards/made-up.png"] = new byte[2048];
+        var http = host.CreateClient();
         http.DefaultRequestHeaders.Add("X-Test-Roles", roles);
         var transport = new HttpClientTransport(
             new HttpClientTransportOptions { Endpoint = new Uri(http.BaseAddress!, "/mcp") }, http, ownsHttpClient: true);
@@ -176,9 +177,12 @@ public sealed class PostingToolsTests(McpEndpointTests.Factory factory) : IClass
     [Fact]
     public async Task A_second_reply_to_someone_else_waits_its_turn_and_can_be_withdrawn()
     {
-        await using var client = await Connect();
-        var theirs = factory.World.AddBlueskyPost("rep.example.com", "3claim", "A made-up claim.");
-        var other = factory.World.AddBlueskyPost("rep.example.com", "3other", "Another made-up claim.");
+        // A host of its own: the turn is counted from the last reply, quote or follow, and
+        // the other tests here make those in whatever order the run puts them.
+        await using var own = new McpEndpointTests.Factory();
+        await using var client = await Connect(on: own);
+        var theirs = own.World.AddBlueskyPost("rep.example.com", "3claim", "A made-up claim.");
+        var other = own.World.AddBlueskyPost("rep.example.com", "3other", "Another made-up claim.");
 
         var first = (await Call(client, "post", new { account = Bluesky, text = "The roll call is in the record.", reply_to = theirs })).GetProperty("request");
         var second = await Call(client, "post", new { account = Bluesky, text = "So is this one.", reply_to = other });
@@ -198,7 +202,7 @@ public sealed class PostingToolsTests(McpEndpointTests.Factory factory) : IClass
         Assert.Equal("withdrawn", withdrawn.GetProperty("request").GetProperty("state").GetString());
         Assert.Contains("is withdrawn; there is nothing to withdraw", await Refused(client, "withdraw", new { request = id }));
         Assert.Contains("has already been sent", await Refused(client, "withdraw", new { request = first.GetProperty("id").GetGuid() }));
-        Assert.DoesNotContain(factory.World.BlueskyRecords, r => r["text"]!.GetValue<string>() == "So is this one.");
+        Assert.DoesNotContain(own.World.BlueskyRecords, r => r["text"]!.GetValue<string>() == "So is this one.");
     }
 
     [Fact]

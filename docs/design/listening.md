@@ -175,6 +175,11 @@ the service in batches. The service keeps every one:
 | `interactionFollow` | Followed the post's author. |
 | `interactionUnspecced` | Did something the app defines for itself. |
 
+Marks also come from the [Social Desk](social-desk.md), where a person marks
+posts by hand. It writes `requestMore` and `requestLess` as the viewer
+`entra:<the person's object id>`, and `markCleared` when a mark is taken
+back. A post whose latest mark is cleared is no longer an example.
+
 Bluesky can add events. Any event named the way these are is kept under its
 name, so a new one isn't lost before the service knows what it means.
 
@@ -467,8 +472,7 @@ does against a viewer's own marks, which is what the agreement is for.
 - The agreement by kind of account, and switching filtering on for one kind
   before another.
 - Ranking.
-- Weighting recent marks over old ones, and taking back a mark made by
-  mistake other than by making the opposite mark on the same post.
+- Weighting recent marks over old ones.
 - Scoring a post again when the model changes. A vector made by one model
   can't be compared with another's.
 - A tool that reads the signals one by one.

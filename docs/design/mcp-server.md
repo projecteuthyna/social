@@ -80,7 +80,8 @@ server does (`src/Social/Mcp/McpSignIn.cs`):
 
 Entra signs every token and `/mcp` validates it as before. A callback a client
 uses has to be a redirect URI on `euthyna-social-mcp-client`, in its
-public-client platform, and in `McpSignIn.RedirectUris`.
+public-client platform, and in `McpSignIn.RedirectUris`. The [Social Desk](social-desk.md)
+signs people in through the same endpoints and comes back to `/desk/signin`.
 
 ## The URL
 

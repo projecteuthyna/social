@@ -49,13 +49,19 @@ public static class ListeningSignals
     public const string More = "requestMore";
     public const string Less = "requestLess";
 
-    /// <summary>What a viewer chose from a post's menu: it decides, whatever else they did with the post.</summary>
-    public static readonly IReadOnlySet<string> Asked = new HashSet<string>(StringComparer.Ordinal) { More, Less };
+    /// <summary>
+    /// A mark taken back, in the Social Desk: the post is no example either way,
+    /// whatever was chosen or done with it before. Bluesky's app never sends it.
+    /// </summary>
+    public const string Cleared = "markCleared";
+
+    /// <summary>What a viewer chose for a post: the latest decides, whatever else they did with the post.</summary>
+    public static readonly IReadOnlySet<string> Asked = new HashSet<string>(StringComparer.Ordinal) { More, Less, Cleared };
 
     /// <summary>Every signal that makes a post an example.</summary>
     public static readonly IReadOnlySet<string> Teaching = new HashSet<string>(StringComparer.Ordinal)
     {
-        More, Less, "interactionLike", "interactionRepost", "interactionReply", "interactionQuote", "interactionShare",
+        More, Less, Cleared, "interactionLike", "interactionRepost", "interactionReply", "interactionQuote", "interactionShare",
     };
 }
 
@@ -75,6 +81,24 @@ public sealed record Example(string PostUri, bool More, float[] Vector, DateTime
 /// <param name="Below">Of those, the ones under the line that an account of a scored kind put on the feed.</param>
 /// <param name="Unread">Posts with nothing to score: gone, or without words.</param>
 public sealed record ScoreCounts(long Waiting, long Scored, long Below, long Unread);
+
+/// <summary>Which of the feed's posts the Social Desk shows.</summary>
+public enum DeskView
+{
+    /// <summary>The posts the feed keeps: every post but the ones the scoring leaves out.</summary>
+    Kept,
+
+    /// <summary>The posts the scoring leaves out: what Euthyna Not shows.</summary>
+    LeftOut,
+
+    /// <summary>The posts scored close to the line, either side, from accounts the scoring applies to.</summary>
+    Borderline,
+}
+
+/// <summary>How many posts a view of the desk holds, and how many of them nobody has marked.</summary>
+public sealed record ViewCount(long All, long Unmarked);
+
+public sealed record DeskCounts(ViewCount Kept, ViewCount LeftOut, ViewCount Borderline);
 
 /// <summary>
 /// What listening keeps: the follow list, the feed's entries, the viewers'
@@ -113,6 +137,23 @@ public interface IListeningStore
     Task<IReadOnlyList<FeedEntry>> PageAsync(
         int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken, float? below = null, float? atLeast = null,
         float? notBelow = null);
+
+    /// <summary>
+    /// A page of one of the desk's views, newest first, starting after the entry at
+    /// (<paramref name="beforeUs"/>, <paramref name="beforeId"/>) when given. A post is close to the line when its
+    /// score is within <paramref name="margin"/> of it. With <paramref name="unmarkedOnly"/>, only the posts nobody has marked.
+    /// </summary>
+    Task<IReadOnlyList<FeedEntry>> DeskPageAsync(
+        DeskView view, float line, float margin, bool unmarkedOnly, int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken);
+
+    /// <summary>How many posts each of the desk's views holds.</summary>
+    Task<DeskCounts> DeskCountsAsync(float line, float margin, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The mark each of these posts carries: <see cref="ListeningSignals.More"/> or <see cref="ListeningSignals.Less"/>,
+    /// the latest chosen. A post nobody marked, or whose mark was taken back, isn't in the answer.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>> MarksAsync(IReadOnlyCollection<string> postUris, CancellationToken cancellationToken);
 
     /// <summary>Drops entries older than <paramref name="olderThanUs"/>.</summary>
     Task TrimAsync(long olderThanUs, CancellationToken cancellationToken);
@@ -266,6 +307,55 @@ public sealed class InMemoryListeningStore : IListeningStore
         }
     }
 
+    private string? Mark(string postUri) => signals
+        .Select((signal, order) => (signal, order))
+        .Where(s => s.signal.PostUri == postUri && ListeningSignals.Asked.Contains(s.signal.Event))
+        .OrderByDescending(s => s.signal.At).ThenByDescending(s => s.order)
+        .Select(s => s.signal.Event).FirstOrDefault() is { } latest && latest != ListeningSignals.Cleared ? latest : null;
+
+    private bool In(DeskView view, FeedEntry entry, float line, float margin) => view switch
+    {
+        DeskView.Kept => !LeftOut(entry, line),
+        DeskView.LeftOut => LeftOut(entry, line),
+        _ => scores.GetValueOrDefault(entry.PostUri)?.Score is { } score && Math.Abs(score - line) <= margin
+            && AccountKinds.Scored(follows.GetValueOrDefault(entry.ActorDid)?.Kind ?? AccountKinds.Other),
+    };
+
+    public Task<IReadOnlyList<FeedEntry>> DeskPageAsync(
+        DeskView view, float line, float margin, bool unmarkedOnly, int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            return Task.FromResult<IReadOnlyList<FeedEntry>>([.. entries
+                .Where(e => In(view, e, line, margin) && (!unmarkedOnly || Mark(e.PostUri) is null))
+                .Where(e => beforeUs is not { } us || e.AtUs < us || (e.AtUs == us && e.Id < (beforeId ?? long.MaxValue)))
+                .OrderByDescending(e => e.AtUs).ThenByDescending(e => e.Id).Take(limit)]);
+        }
+    }
+
+    public Task<DeskCounts> DeskCountsAsync(float line, float margin, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            ViewCount Count(DeskView view)
+            {
+                var inView = entries.Where(e => In(view, e, line, margin)).ToList();
+                return new ViewCount(inView.Count, inView.Count(e => Mark(e.PostUri) is null));
+            }
+            return Task.FromResult(new DeskCounts(Count(DeskView.Kept), Count(DeskView.LeftOut), Count(DeskView.Borderline)));
+        }
+    }
+
+    public Task<IReadOnlyDictionary<string, string>> MarksAsync(IReadOnlyCollection<string> postUris, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            return Task.FromResult<IReadOnlyDictionary<string, string>>(postUris.Distinct()
+                .Select(u => (Uri: u, Mark: Mark(u))).Where(m => m.Mark is not null)
+                .ToDictionary(m => m.Uri, m => m.Mark!, StringComparer.Ordinal));
+        }
+    }
+
     public Task TrimAsync(long olderThanUs, CancellationToken cancellationToken)
     {
         lock (gate)
@@ -371,7 +461,7 @@ public sealed class InMemoryListeningStore : IListeningStore
                 .Select(g => g
                     .OrderByDescending(s => ListeningSignals.Asked.Contains(s.signal.Event))
                     .ThenByDescending(s => s.signal.At).ThenByDescending(s => s.order).First().signal)
-                .Where(s => scores.GetValueOrDefault(s.PostUri)?.Vector is not null)
+                .Where(s => s.Event != ListeningSignals.Cleared && scores.GetValueOrDefault(s.PostUri)?.Vector is not null)
                 .Select(s => new Example(s.PostUri, s.Event != ListeningSignals.Less, scores[s.PostUri].Vector!, s.At))
                 .OrderBy(e => e.PostUri, StringComparer.Ordinal)]);
         }
@@ -575,6 +665,103 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
         return found;
     }
 
+    /// <summary>Whether entry e is in a view ($1), by the line ($2) and the margin ($3); $4 is the kinds always in.</summary>
+    private const string InView =
+        """
+        (case $1
+           when 0 then not exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score < $2)
+                    or exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($4))
+           when 1 then exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score < $2)
+                    and not exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($4))
+           else exists (select 1 from post_scores p where p.post_uri = e.post_uri and p.score between $2 - $3 and $2 + $3)
+                    and not exists (select 1 from follow_list f where f.did = e.actor_did and f.kind = any($4))
+         end)
+        """;
+
+    /// <summary>Whether nobody has marked entry e: $5 is what a viewer can choose, $6 a mark taken back.</summary>
+    private const string Unmarked =
+        """
+        coalesce((select s.event from feed_signals s where s.post_uri = e.post_uri and s.event = any($5)
+                  order by s.at desc, s.id desc limit 1), $6) = $6
+        """;
+
+    private static void ViewParameters(NpgsqlCommand command, DeskView view, float line, float margin)
+    {
+        command.Parameters.AddWithValue((int)view);
+        command.Parameters.AddWithValue(line);
+        command.Parameters.AddWithValue(margin);
+        command.Parameters.AddWithValue(AccountKinds.AlwaysIn.ToArray());
+        command.Parameters.AddWithValue(ListeningSignals.Asked.ToArray());
+        command.Parameters.AddWithValue(ListeningSignals.Cleared);
+    }
+
+    public async Task<IReadOnlyList<FeedEntry>> DeskPageAsync(
+        DeskView view, float line, float margin, bool unmarkedOnly, int limit, long? beforeUs, long? beforeId, CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand(
+            $"""
+            select e.id, e.post_uri, e.post_did, e.actor_did, e.repost_uri, e.at_us from feed_entries e
+            where {InView} and (not $7 or {Unmarked})
+              and ($8::bigint is null or (e.at_us, e.id) < ($8, $9))
+            order by e.at_us desc, e.id desc limit $10
+            """);
+        ViewParameters(command, view, line, margin);
+        command.Parameters.AddWithValue(unmarkedOnly);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)beforeUs ?? DBNull.Value });
+        command.Parameters.AddWithValue(beforeId ?? long.MaxValue);
+        command.Parameters.AddWithValue(limit);
+        var found = new List<FeedEntry>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            found.Add(new FeedEntry(
+                reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetInt64(5)));
+        }
+        return found;
+    }
+
+    public async Task<DeskCounts> DeskCountsAsync(float line, float margin, CancellationToken cancellationToken)
+    {
+        var counts = new List<ViewCount>();
+        foreach (var view in new[] { DeskView.Kept, DeskView.LeftOut, DeskView.Borderline })
+        {
+            await using var command = database.CreateCommand(
+                $"select count(*), count(*) filter (where {Unmarked}) from feed_entries e where {InView}");
+            ViewParameters(command, view, line, margin);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            counts.Add(new ViewCount(reader.GetInt64(0), reader.GetInt64(1)));
+        }
+        return new DeskCounts(counts[0], counts[1], counts[2]);
+    }
+
+    public async Task<IReadOnlyDictionary<string, string>> MarksAsync(IReadOnlyCollection<string> postUris, CancellationToken cancellationToken)
+    {
+        var marks = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (postUris.Count == 0)
+        {
+            return marks;
+        }
+        await using var command = database.CreateCommand(
+            """
+            select post_uri, event from (
+                select distinct on (post_uri) post_uri, event from feed_signals
+                where post_uri = any($1) and event = any($2)
+                order by post_uri, at desc, id desc) latest
+            where event <> $3
+            """);
+        command.Parameters.AddWithValue(postUris.ToArray());
+        command.Parameters.AddWithValue(ListeningSignals.Asked.ToArray());
+        command.Parameters.AddWithValue(ListeningSignals.Cleared);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            marks[reader.GetString(0)] = reader.GetString(1);
+        }
+        return marks;
+    }
+
     public async Task SignalAsync(IReadOnlyCollection<FeedSignal> signals, CancellationToken cancellationToken)
     {
         if (signals.Count == 0)
@@ -710,14 +897,17 @@ public sealed class PostgresListeningStore(NpgsqlDataSource database) : IListeni
     {
         await using var command = database.CreateCommand(
             """
-            select distinct on (s.post_uri) s.post_uri, s.event <> $2, p.vector, s.at
-            from feed_signals s join post_scores p on p.post_uri = s.post_uri
-            where s.event = any($1) and p.vector is not null
-            order by s.post_uri, (s.event = any($3)) desc, s.at desc, s.id desc
+            select post_uri, event <> $2, vector, at from (
+                select distinct on (s.post_uri) s.post_uri, s.event, p.vector, s.at
+                from feed_signals s join post_scores p on p.post_uri = s.post_uri
+                where s.event = any($1) and p.vector is not null
+                order by s.post_uri, (s.event = any($3)) desc, s.at desc, s.id desc) latest
+            where event <> $4
             """);
         command.Parameters.AddWithValue(ListeningSignals.Teaching.ToArray());
         command.Parameters.AddWithValue(ListeningSignals.Less);
         command.Parameters.AddWithValue(ListeningSignals.Asked.ToArray());
+        command.Parameters.AddWithValue(ListeningSignals.Cleared);
         var found = new List<Example>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
