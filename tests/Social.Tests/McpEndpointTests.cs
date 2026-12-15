@@ -28,6 +28,7 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
     {
         public FakeRecordApi Api { get; } = new();
         public FakeShareImagesApi Images { get; } = new();
+        public FakeMemberSocialsApi Members { get; } = new();
         public FakeWorld World { get; } = new();
         public FakeSecrets Secrets { get; } = new();
 
@@ -58,6 +59,7 @@ public sealed class McpEndpointTests(McpEndpointTests.Factory factory) : IClassF
                 services.Configure<AuthenticationOptions>(o => o.DefaultScheme = HeaderRoles.Name);
                 services.AddSingleton<IRecordApi>(Api);
                 services.AddSingleton<IShareImagesApi>(Images);
+                services.AddSingleton<Social.Members.IMemberSocialsApi>(Members);
                 services.Configure<ImagesOptions>(o => o.PollInterval = TimeSpan.Zero);
                 // The API's guidance document isn't there, so the build's copy describes the image tools.
                 services.AddHttpClient(ImageGuidance.HttpClient)

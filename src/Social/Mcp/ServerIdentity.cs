@@ -9,7 +9,8 @@ public static class ServerIdentity
     public const string Title = "Euthyna Social";
     public const string Description =
         "Project Euthyna's social media platform: the bills to commission stories from, " +
-        "the images that go out with a story or a post, posting to our social accounts, and the Euthyna Feed.";
+        "the images that go out with a story or a post, posting to our social accounts, the Euthyna Feed, " +
+        "and the social accounts we hold for legislators.";
     public const string Website = "https://projecteuthyna.com/";
     public const string Icon = "https://projecteuthyna.com/favicon.svg";
 
@@ -87,6 +88,16 @@ public static class ServerIdentity
         as scoring.filtering and no tool changes. A viewer's "Show less like this" on the feed and "Show
         more like this" on Euthyna Not correct the scoring's mistakes, and feed_status says how often
         the scoring agrees with the viewers' own marks.
+
+        Members' accounts: we keep a list of legislators' own social accounts, and each member's page on
+        projecteuthyna.com draws from it. member_socials reads it, for a member, a name, an account's
+        address or a whole jurisdiction, and with missing lists the sitting members we hold nothing for.
+        add_member_social, update_member_social and remove_member_social change it, up to 100 accounts in a
+        call. A member can hold any number of accounts. The tools check nothing about an account: finding
+        it and making sure it is the member's is your work. An account's canShow says it is OK to display
+        and the site decides whether it does. Keep an account that is wrong or in doubt in the list with
+        canShow off and a note saying why, so the next search doesn't add it again; remove only what should
+        never have been added.
         """;
 
     public static Implementation Implementation(string version) => new()

@@ -60,7 +60,7 @@ public sealed class PostingToolsTests(McpEndpointTests.Factory factory) : IClass
         var posting = await poster.ListToolsAsync(cancellationToken: Ct);
 
         Assert.Equal(
-            ["bills_that_moved", "check_post", "feed_status", "follow_list", "our_accounts", "our_outbox", "our_posts", "scored_posts"],
+            ["bills_that_moved", "check_post", "feed_status", "follow_list", "member_socials", "our_accounts", "our_outbox", "our_posts", "scored_posts"],
             reading.Select(t => t.Name).Order(StringComparer.Ordinal));
         Assert.All(reading, t => Assert.True(t.ProtocolTool.Annotations?.ReadOnlyHint));
         Assert.Equal(

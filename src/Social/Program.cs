@@ -9,6 +9,7 @@ using Npgsql;
 using Social.Images;
 using Social.Listening;
 using Social.Mcp;
+using Social.Members;
 using Social.Posting;
 using Social.Posting.Platforms;
 using Social.Record;
@@ -72,6 +73,24 @@ builder.Services.AddHttpClient(ImageGuidance.HttpClient, (services, http) =>
     http.DefaultRequestHeaders.UserAgent.ParseAdd($"euthyna-social/{version}");
 });
 builder.Services.AddSingleton<ImageGuidance>();
+
+// Members' social accounts, kept by the site's API and read and changed
+// through its service endpoints, signed in to as for images. A call that
+// changes something is sent once: what a retry would do can't be told here.
+builder.Services
+    .AddHttpClient<IMemberSocialsApi, MemberSocialsApi>((services, http) =>
+    {
+        http.BaseAddress = services.GetRequiredService<IOptions<ImagesOptions>>().Value.ApiBaseUrl;
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"euthyna-social/{version}");
+    })
+    .AddHttpMessageHandler<ApiTokenHandler>()
+    .AddStandardResilienceHandler(o =>
+    {
+        o.AttemptTimeout.Timeout = TimeSpan.FromSeconds(40);
+        o.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(100);
+        o.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(90);
+        o.Retry.DisableForUnsafeHttpMethods();
+    });
 
 // Posting. An agent asks for a post and the service sends it: requests are
 // kept in Postgres, and one sender works through them. The platforms'
@@ -159,6 +178,8 @@ builder.Services
     .WithTools<PostingTools>()
     .WithTools<ListeningReadTools>()
     .WithTools<ListeningWriteTools>()
+    .WithTools<MemberSocialsReadTools>()
+    .WithTools<MemberSocialsWriteTools>()
     // The image tools' arguments are described by the API's own guidance.
     .WithRequestFilters(filters => filters.AddListToolsFilter(next => async (context, cancellationToken) =>
         await context.Services!.GetRequiredService<ImageGuidance>()
