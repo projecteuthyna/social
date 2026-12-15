@@ -27,7 +27,7 @@ public sealed class MemberSocialsReadTools(IMemberSocialsApi api)
         "sitting counts the jurisdiction's sitting members and total the members this answer covers, so missing " +
         "alone says how complete a jurisdiction is. A long answer comes in pages: pass cursor back for the next.")]
     public Task<MemberSocialsResult> MemberSocialsAsync(
-        [Description("us for Congress, else the state's or city's code, such as wa or sea. Needed with members and with missing.")]
+        [Description("us for Congress, else the state's or city's code, such as wa or sea. Needed with members. With missing, leave it out for every jurisdiction.")]
         string? jurisdiction = null,
         [Description("Members' ids, as their page addresses end: the bioguide id for Congress. Up to 100.")]
         string[]? members = null,
@@ -41,8 +41,10 @@ public sealed class MemberSocialsReadTools(IMemberSocialsApi api)
         MemberSocialKind? kind = null,
         [Description("Only accounts that are OK to display (true) or that aren't (false).")]
         bool? canShow = null,
-        [Description("True for the sitting members with no account that fits the filters.")]
+        [Description("True for the sitting members with no account that fits platform, kind, canShow and address; with none of those, no account at all.")]
         bool missing = false,
+        [Description("Members to a page: 50 unless given, 200 at most.")]
+        int? limit = null,
         [Description("The cursor from the page before, with the same arguments.")]
         string? cursor = null,
         CancellationToken cancellationToken = default) =>
@@ -52,12 +54,12 @@ public sealed class MemberSocialsReadTools(IMemberSocialsApi api)
             var query = new MemberSocialsQuery(
                 Given(jurisdiction)?.ToLowerInvariant(), ids.Length == 0 ? null : ids, Given(name), Given(address),
                 Given(platform)?.ToLowerInvariant(), kind is { } k ? MemberSocialsTools.Name(k) : null, canShow, missing,
-                Given(cursor));
+                Given(cursor), limit);
             if (query.Members is not null && query.Code is null)
             {
                 throw new McpException("members needs the jurisdiction their ids belong to.");
             }
-            if (query.Code is null && query.Name is null && query.Address is null)
+            if (query.Code is null && query.Name is null && query.Address is null && !missing)
             {
                 throw new McpException("Say which members: a jurisdiction, a name or an account's address.");
             }
@@ -65,9 +67,13 @@ public sealed class MemberSocialsReadTools(IMemberSocialsApi api)
             {
                 throw new McpException($"members takes up to {MemberSocialsApi.MostItems} ids at a time; {ids.Length} were given.");
             }
-            if (missing && (query.Code is null || query.Members is not null || query.Name is not null || query.Address is not null))
+            if (missing && (query.Members is not null || query.Name is not null))
             {
-                throw new McpException("missing reads a whole jurisdiction: give the jurisdiction, and no members, name or address.");
+                throw new McpException("missing reads a whole jurisdiction, or everyone when none is given: leave out members and name.");
+            }
+            if (limit is < 1 or > 200)
+            {
+                throw new McpException("limit must be from 1 to 200.");
             }
             var page = await api.ReadAsync(query, cancellationToken);
             return new MemberSocialsResult(page.Sitting, page.Total, page.Members, page.Next, page switch
@@ -111,9 +117,8 @@ public sealed class MemberSocialsWriteTools(IMemberSocialsApi api)
                 (a.Jurisdiction ?? "").Trim().ToLowerInvariant(), (a.Member ?? "").Trim(), (a.Address ?? "").Trim(),
                 MemberSocialsTools.Name(a.Kind), a.CanShow, string.IsNullOrWhiteSpace(a.Note) ? null : a.Note.Trim())).ToArray();
             var outcomes = await api.AddAsync(sent, cancellationToken);
-            return MemberSocialsTools.Changes(outcomes, sent.Length, (outcome, at) => outcome.Status == MemberSocialOutcome.Held
-                ? NotApplied(sent[at], outcome.Account)
-                : null);
+            return MemberSocialsTools.Changes(outcomes, sent.Length, (outcome, _) =>
+                outcome.Status == MemberSocialOutcome.Held ? NotApplied(outcome) : null);
         });
 
     [McpServerTool(
@@ -166,27 +171,17 @@ public sealed class MemberSocialsWriteTools(IMemberSocialsApi api)
             return MemberSocialsTools.Changes(await api.RemoveAsync(ids, cancellationToken), ids.Length);
         });
 
-    /// <summary>What was asked of an account we already held and wasn't applied, if anything.</summary>
-    private static string? NotApplied(NewMemberSocial asked, MemberSocial? held)
+    /// <summary>What was sent for an account we already held and wasn't applied, as the API names it.</summary>
+    private static string NotApplied(MemberSocialOutcome outcome)
     {
-        if (held is null)
+        var differs = (outcome.NotApplied ?? []).Select(field => (field, outcome.Account) switch
         {
-            return null;
-        }
-        var differs = new List<string>();
-        if (asked.Kind != held.Kind)
-        {
-            differs.Add($"kind is {held.Kind}, not {asked.Kind}");
-        }
-        if (asked.CanShow != held.CanShow)
-        {
-            differs.Add($"canShow is {(held.CanShow ? "true" : "false")}");
-        }
-        if (asked.Note is not null && asked.Note != held.Note)
-        {
-            differs.Add("the note is the one it had");
-        }
-        return differs.Count == 0
+            ("kind", { } held) => $"its kind is {held.Kind}",
+            ("canShow", { } held) => $"its canShow is {(held.CanShow ? "true" : "false")}",
+            ("note", _) => "its note is the one it had",
+            _ => $"its {field} is as it was",
+        }).ToArray();
+        return differs.Length == 0
             ? "We already held this account for this member, as given."
             : $"We already held this account for this member and it was left as it is: {string.Join(", ", differs)}. " +
               "update_member_social changes it.";
@@ -250,6 +245,9 @@ public static class MemberSocialsTools
             "member_not_found" => "member_socials with the member's name gives their id.",
             "account_not_found" => "member_socials gives each account's id; it may already have been removed.",
             "not_an_account" => "Give the account's own address on the platform, not a post, a share link or a search.",
+            "not_an_address" => "Give the account's whole web address, starting https://.",
+            "already_held" =>
+                "The member already holds an account at that address: member_socials shows it. Change that one, or remove the duplicate.",
             "kind_unknown" => "The kind is official, campaign or personal.",
             "invalid_request" when refusal.Field is not null => $"The field at fault is {refusal.Field}.",
             _ => null,

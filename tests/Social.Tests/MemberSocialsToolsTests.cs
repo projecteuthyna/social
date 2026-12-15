@@ -189,8 +189,9 @@ public sealed class MemberSocialsToolsTests : IClassFixture<McpEndpointTests.Fac
         Assert.Equal("held", result.GetProperty("status").GetString());
         Assert.Equal(held.Id, result.GetProperty("account").GetProperty("id").GetString());
         var why = result.GetProperty("why").GetString();
-        Assert.Contains("kind is official, not campaign", why);
-        Assert.Contains("canShow is false", why);
+        Assert.Contains("its kind is official", why);
+        Assert.Contains("its canShow is false", why);
+        Assert.Contains("its note is the one it had", why);
         Assert.Contains("update_member_social changes it", why);
         Assert.Equal(1, again.GetProperty("done").GetInt32());
         Assert.Equal(held, Assert.Single(Api.Held).Account);
@@ -351,6 +352,33 @@ public sealed class MemberSocialsToolsTests : IClassFixture<McpEndpointTests.Fac
     }
 
     [Fact]
+    public async Task Missing_with_no_jurisdiction_covers_everyone_and_a_limit_sets_the_page()
+    {
+        await using var client = await Connect("Social.Read");
+
+        var everyone = await Call(client, "member_socials", new { missing = true, limit = 2 });
+
+        Assert.Equal(3, everyone.GetProperty("total").GetInt32());
+        Assert.Equal(2, everyone.GetProperty("members").GetArrayLength());
+        Assert.Equal(JsonValueKind.Null, everyone.GetProperty("sitting").ValueKind);
+        Assert.Equal(new MemberSocialsQuery(Missing: true, Limit: 2), Api.Reads[^1]);
+    }
+
+    [Fact]
+    public async Task A_change_to_an_address_the_member_already_holds_is_refused_with_what_to_do()
+    {
+        Api.Hold("us", "A000001", AdaBluesky);
+        var other = Api.Hold("us", "A000001", "https://x.com/SenMadeup");
+        await using var client = await Connect();
+
+        var changed = await Call(client, "update_member_social", new { changes = new[] { new { account = other.Id, address = AdaBluesky } } });
+
+        var why = Assert.Single(changed.GetProperty("results").EnumerateArray()).GetProperty("why").GetString();
+        Assert.StartsWith("The member already has that account. The member already holds an account at that address", why);
+        Assert.EndsWith("[code: already_held]", why);
+    }
+
+    [Fact]
     public async Task The_read_says_what_it_needs()
     {
         await using var client = await Connect("Social.Read");
@@ -358,6 +386,7 @@ public sealed class MemberSocialsToolsTests : IClassFixture<McpEndpointTests.Fac
         Assert.Contains("Say which members", await Refused(client, "member_socials", new { platform = "bluesky" }));
         Assert.Contains("members needs the jurisdiction", await Refused(client, "member_socials", new { members = new[] { "A000001" } }));
         Assert.Contains("missing reads a whole jurisdiction", await Refused(client, "member_socials", new { name = "Ada", missing = true }));
+        Assert.Contains("limit must be from 1 to 200", await Refused(client, "member_socials", new { jurisdiction = "us", limit = 500 }));
         Assert.Empty(Api.Reads);
     }
 

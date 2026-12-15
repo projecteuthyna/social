@@ -58,6 +58,7 @@ public sealed class MemberSocialsApi(HttpClient http) : IMemberSocialsApi
         Ask("kind", query.Kind);
         Ask("canShow", query.CanShow switch { true => "true", false => "false", null => null });
         Ask("missing", query.Missing ? "true" : null);
+        Ask("limit", query.Limit?.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Ask("cursor", query.Cursor);
         return Send<MemberSocialsPage>(HttpMethod.Get, Path + asked, null, cancellationToken);
     }
@@ -141,11 +142,12 @@ public sealed record MemberSocialRefusal(string Code, string Title, string? Fiel
 /// <see cref="Members"/>, by <see cref="Name"/>, or by an account's
 /// <see cref="Address"/>; a code alone is the whole jurisdiction. With
 /// <see cref="Missing"/>, the answer is the sitting members who hold no
-/// account that fits the other filters.
+/// account that fits the other filters, in the jurisdiction or everywhere.
 /// </summary>
 public sealed record MemberSocialsQuery(
     string? Code = null, IReadOnlyList<string>? Members = null, string? Name = null, string? Address = null,
-    string? Platform = null, string? Kind = null, bool? CanShow = null, bool Missing = false, string? Cursor = null);
+    string? Platform = null, string? Kind = null, bool? CanShow = null, bool Missing = false, string? Cursor = null,
+    int? Limit = null);
 
 /// <summary>
 /// One page of members. <see cref="Sitting"/> counts the jurisdiction's
@@ -170,8 +172,13 @@ public sealed record MemberSocialChange(
 
 public sealed record MemberRef(string Code, string MemberId, string? Name);
 
-/// <summary>What became of one item of a request, in the order the items were sent.</summary>
-public sealed record MemberSocialOutcome(string Status, MemberRef? Member, MemberSocial? Account, JsonObject? Problem)
+/// <summary>
+/// What became of one item of a request, in the order the items were sent.
+/// On an account already held, <see cref="NotApplied"/> names what was sent
+/// that differs from what we hold: kind, canShow or note.
+/// </summary>
+public sealed record MemberSocialOutcome(
+    string Status, MemberRef? Member, MemberSocial? Account, JsonObject? Problem, IReadOnlyList<string>? NotApplied = null)
 {
     public const string Added = "added";
     public const string Held = "held";

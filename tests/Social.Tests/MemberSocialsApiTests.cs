@@ -63,13 +63,13 @@ public sealed class MemberSocialsApiTests
 
         await api.ReadAsync(new MemberSocialsQuery(Name: "Ada Madeup"), Ct);
         await api.ReadAsync(new MemberSocialsQuery(Address: "https://x.com/SenMadeup"), Ct);
-        await api.ReadAsync(new MemberSocialsQuery("wa", Missing: true), Ct);
+        await api.ReadAsync(new MemberSocialsQuery("wa", Missing: true, Limit: 200), Ct);
 
         Assert.Equal(
             [
                 "/api/members/socials?name=Ada%20Madeup",
                 "/api/members/socials?address=https%3A%2F%2Fx.com%2FSenMadeup",
-                "/api/members/socials?code=wa&missing=true",
+                "/api/members/socials?code=wa&missing=true&limit=200",
             ],
             handler.Requests.Select(r => r.Path));
     }
@@ -80,8 +80,10 @@ public sealed class MemberSocialsApiTests
         var (api, handler) = Api($$"""
             {"results":[
               {"status":"added","member":{"code":"us","memberId":"A000001","name":"Ada Madeup"},"account":{{Account}},"problem":null},
+              {"status":"held","member":{"code":"us","memberId":"A000001","name":"Ada Madeup"},"account":{{Account}},
+               "notApplied":["kind","note"],"problem":null},
               {"status":"refused","member":null,"account":null,
-               "problem":{"type":"https://example.test/problems/member_not_found","title":"There is no such member.","status":404,"code":"member_not_found"} }]}
+               "problem":{"type":"https://example.test/problems/member_not_found","title":"There is no such member.","status":404,"code":"member_not_found","field":null} }]}
             """);
 
         var outcomes = await api.AddAsync(
@@ -95,12 +97,14 @@ public sealed class MemberSocialsApiTests
         Assert.Equal(
             """{"accounts":[{"code":"us","memberId":"A000001","address":"https://bsky.app/profile/madeup.example.test","kind":"official","canShow":true,"note":"A made-up note."},{"code":"us","memberId":"Z999999","address":"https://x.com/Nobody","kind":"campaign","canShow":false}]}""",
             request.Body);
-        Assert.Equal(["added", "refused"], outcomes.Select(o => o.Status));
+        Assert.Equal(["added", "held", "refused"], outcomes.Select(o => o.Status));
+        Assert.Equal(["kind", "note"], outcomes[1].NotApplied);
+        Assert.Null(outcomes[0].NotApplied);
         Assert.Equal("Ada Madeup", outcomes[0].Member?.Name);
         Assert.Equal("a7f3", outcomes[0].Account?.Id);
         Assert.Equal(
             new MemberSocialRefusal("member_not_found", "There is no such member."),
-            MemberSocialRefusal.From(outcomes[1].Problem!));
+            MemberSocialRefusal.From(outcomes[2].Problem!));
     }
 
     [Fact]

@@ -94,7 +94,8 @@ site, not a social platform.
 
 With **`missing`**, the answer turns round: the sitting members of the
 jurisdiction who have no account that fits the filters, each with the website
-we hold as a place to start looking.
+we hold as a place to start looking. With no jurisdiction it covers every
+jurisdiction.
 
 | The agent asks | It passes |
 |---|---|
@@ -102,8 +103,9 @@ we hold as a place to start looking.
 | Who in Washington has no Bluesky account in our list? | `wa`, platform `bluesky`, missing |
 | Who has no official account? | `us`, kind `official`, missing |
 
-Every answer for a jurisdiction carries two counts: its sitting members, and
-the members the answer covers. So "how complete is Congress?" is one call.
+An answer comes in pages of 50 members, or `limit`, up to 200. Every answer
+for a jurisdiction carries two counts: its sitting members, and the members
+the answer covers. So "how complete is Congress?" is one call.
 `missing` can't tell "we looked and they have none" from "no one has looked";
 the agent's audit document holds that.
 
@@ -116,9 +118,10 @@ there are no separate bulk tools.
   given, as done or refused with the reason, and a refusal doesn't stop the
   rest. More than 100, or none, is refused before anything is sent.
 - **Adding an account already held for that member changes nothing** and comes
-  back as `held`, with the account as we hold it. If the kind, `canShow` or
-  note given differ from what is held, the result says they weren't applied
-  and that `update_member_social` would do it. A load that stopped halfway can
+  back as `held`, with the account as we hold it. The API names what was given
+  that differs from what is held (the kind, `canShow` or the note), and the
+  result says those weren't applied and that `update_member_social` would do
+  it. A load that stopped halfway can
   be run again.
 - **An account being added says whether it can be shown.** There is no
   default, because the answer puts an account on a public page.
@@ -130,9 +133,9 @@ there are no separate bulk tools.
 ### Refusals
 
 The API refuses little: a jurisdiction, member or account that doesn't exist;
-a kind that isn't one of the three; something that isn't a web address; and,
-on the platforms the site knows, a post or a share link in place of an
-account. The tools pass each on as what happened, what to do about it, then
+a kind that isn't one of the three; something that isn't a web address; on
+the platforms the site knows, a post or a share link in place of an account;
+and a change that would give a member the same address twice. The tools pass each on as what happened, what to do about it, then
 the API's code.
 
 If the API doesn't answer, the tool says that what was done can't be told and
@@ -146,10 +149,11 @@ same token as the [image tools](images.md).
 
 | Tool | Call |
 |---|---|
-| `member_socials` | `GET /api/members/socials` with `code`, `member` (repeated), `name`, `address`, `platform`, `kind`, `canShow`, `missing`, `cursor` |
+| `member_socials` | `GET /api/members/socials` with `code`, `member` (repeated), `name`, `address`, `platform`, `kind`, `canShow`, `missing`, `limit`, `cursor` |
 | `add_member_social` | `POST /api/members/socials` with `accounts` |
 | `update_member_social` | `PATCH /api/members/socials` with `changes` |
 | `remove_member_social` | `POST /api/members/socials/remove` with `ids` |
 
-The client is `src/Social/Members/MemberSocialsApi.cs`. Until the API serves
-these calls, the tools answer that it doesn't have them.
+Their contract is the API's service document, the same one that describes the
+image calls. The client is `src/Social/Members/MemberSocialsApi.cs`. Where the
+API doesn't serve these calls, the tools say so.

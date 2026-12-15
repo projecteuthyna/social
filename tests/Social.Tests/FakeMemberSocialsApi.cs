@@ -60,7 +60,7 @@ public sealed class FakeMemberSocialsApi : IMemberSocialsApi
             .Where(m => query.Missing ? m.Current && m.Accounts.Count == 0 : named || m.Accounts.Count > 0)
             .ToList();
         var from = query.Cursor is null ? 0 : int.Parse(query.Cursor);
-        var page = people.Skip(from).Take(PageSize).ToList();
+        var page = people.Skip(from).Take(query.Limit ?? PageSize).ToList();
         return Task.FromResult(new MemberSocialsPage(
             query.Code is null ? null : People.Count(p => p.Code == query.Code && p.Current), people.Count, page,
             from + page.Count < people.Count ? (from + page.Count).ToString() : null));
@@ -89,8 +89,14 @@ public sealed class FakeMemberSocialsApi : IMemberSocialsApi
             }
             var who = new MemberRef(member.Code, member.Id, member.Name);
             var held = Held.FirstOrDefault(h => h.Code == a.Code && h.MemberId == a.MemberId && h.Account.Address == a.Address);
+            string[] differs =
+            [
+                .. a.Kind != held.Account?.Kind ? ["kind"] : Array.Empty<string>(),
+                .. a.CanShow != held.Account?.CanShow ? ["canShow"] : Array.Empty<string>(),
+                .. a.Note is not null && a.Note != held.Account?.Note ? ["note"] : Array.Empty<string>(),
+            ];
             return held.Account is not null
-                ? new MemberSocialOutcome(MemberSocialOutcome.Held, who, held.Account, null)
+                ? new MemberSocialOutcome(MemberSocialOutcome.Held, who, held.Account, null, differs)
                 : new MemberSocialOutcome(MemberSocialOutcome.Added, who, Hold(a.Code, a.MemberId, a.Address, a.Kind, a.CanShow, a.Note), null);
         }));
     }
@@ -106,6 +112,10 @@ public sealed class FakeMemberSocialsApi : IMemberSocialsApi
                 return Refused("account_not_found", "There is no such account.");
             }
             var (code, memberId, account) = Held[at];
+            if (c.Address is not null && Held.Any(h => h.Code == code && h.MemberId == memberId && h.Account.Id != c.Id && h.Account.Address == c.Address))
+            {
+                return Refused("already_held", "The member already has that account.");
+            }
             account = account with
             {
                 Address = c.Address ?? account.Address,
