@@ -448,17 +448,14 @@ public sealed partial class Bluesky(
     public Task<PlatformHttp.Answer> ReadAsync(string call, CancellationToken cancellationToken, bool missingIsAnAnswer = false) =>
         AppViewAsync(call, cancellationToken, missingIsAnAnswer);
 
-    /// <summary>Writes a record on our account at a key we choose, replacing what is there. Safe to repeat.</summary>
-    public async Task PutRecordAsync(Account account, string collection, string rkey, JsonObject record, CancellationToken cancellationToken)
+    /// <summary>Deletes a record on our account. Deleting one that isn't there is no fault, so it is safe to repeat.</summary>
+    public async Task DeleteRecordAsync(Account account, string collection, string rkey, CancellationToken cancellationToken)
     {
         await AuthorizedAsync(account, token =>
         {
-            var request = new HttpRequestMessage(HttpMethod.Post, new Uri(options.Value.BlueskyPds, "com.atproto.repo.putRecord"))
+            var request = new HttpRequestMessage(HttpMethod.Post, new Uri(options.Value.BlueskyPds, "com.atproto.repo.deleteRecord"))
             {
-                Content = JsonContent.Create(new JsonObject
-                {
-                    ["repo"] = account.Id, ["collection"] = collection, ["rkey"] = rkey, ["record"] = record.DeepClone(),
-                }),
+                Content = JsonContent.Create(new JsonObject { ["repo"] = account.Id, ["collection"] = collection, ["rkey"] = rkey }),
             };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             return request;

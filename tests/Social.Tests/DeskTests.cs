@@ -10,8 +10,8 @@ using Xunit;
 namespace Social.Tests;
 
 /// <summary>
-/// What the Social Desk's pages ask the service for, over stand-ins for
-/// Bluesky and the embedding model. Every account and post is made up.
+/// What the Social Desk's pages ask the service for, over a stand-in for the
+/// embedding model. Every account and post is made up.
 /// </summary>
 public sealed class DeskTests : IClassFixture<McpEndpointTests.Factory>, IDisposable
 {
@@ -20,15 +20,11 @@ public sealed class DeskTests : IClassFixture<McpEndpointTests.Factory>, IDispos
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private readonly McpEndpointTests.Factory shared;
     private readonly WebApplicationFactory<Program> factory;
 
     public DeskTests(McpEndpointTests.Factory shared)
     {
-        this.shared = shared;
-        shared.World.Handles["rep.example.com"] = Events.Rep;
-        shared.World.Handles["reporter.example.com"] = Events.Reporter;
-        // Each test gets its own copy of the service, so its own follow list, feed and marks.
+        // Each test gets its own copy of the service, so its own channels, posts and marks.
         factory = shared.WithWebHostBuilder(builder =>
             builder.ConfigureTestServices(services => services.AddSingleton<IEmbedder, WordsEmbedder>()));
     }
@@ -52,86 +48,135 @@ public sealed class DeskTests : IClassFixture<McpEndpointTests.Factory>, IDispos
         return JsonNode.Parse(body)!;
     }
 
-    private async Task<JsonNode> Feed(string query = "") => await Json(await Client().GetAsync($"/desk/api/feed{query}", Ct));
+    private const string Agenda = "agenda";
+
+    private Scorer Scorer => factory.Services.GetRequiredService<Scorer>();
+
+    /// <summary>Makes the test's channel: votes belong, matches don't.</summary>
+    private async Task<JsonNode> Define(string[]? belongs = null, string[]? doesNotBelong = null) =>
+        await Json(await Client().PutAsJsonAsync("/desk/api/channel", new
+        {
+            channel = Agenda, name = "Agenda", belongs = belongs ?? [Vote], doesNotBelong = doesNotBelong ?? [Match], line = 0, minCloseness = 0.4,
+        }, Ct));
+
+    private async Task<JsonNode> Feed(string query = "") => await Json(await Client().GetAsync($"/desk/api/posts?channel={Agenda}{query}", Ct));
 
     private static string[] Posts(JsonNode feed) => [.. feed["posts"]!.AsArray().Select(p => p!["post"]!.GetValue<string>())];
 
-    private async Task<JsonNode> Mark(string post, string mark) =>
-        await Json(await Client().PostAsJsonAsync("/desk/api/marks", new { post, mark }, Ct));
-
-    private async Task Follow(string did, string? kind = null) =>
-        await Json(await Client().PutAsJsonAsync("/desk/api/follows", new { did, kind }, Ct));
-
-    /// <summary>A made-up post, on Bluesky and heard from the stream, then scored.</summary>
-    private async Task<string> Posted(string handle, string did, string rkey, string text, int minute)
+    private async Task<JsonNode> Mark(string post, string mark)
     {
-        // The fake world is shared between tests, so each test's posts have their own keys.
-        shared.World.AddBlueskyPost(handle, rkey, text);
-        await factory.Services.GetRequiredService<Listener>().HandleAsync(Events.Post(did, rkey, Events.Us(15, minute)), Ct);
-        var scorer = factory.Services.GetRequiredService<Scorer>();
-        await scorer.RefreshAsync(Ct);
-        await scorer.ScoreWaitingAsync(Ct);
-        return Events.PostUri(did, rkey);
+        var marked = await Json(await Client().PostAsJsonAsync("/desk/api/marks", new { channel = Agenda, post, mark }, Ct));
+        // The worker isn't running in a test, so the posts are scored again here.
+        while (await Scorer.RescoreSomeAsync(Ct))
+        {
+        }
+        return marked;
+    }
+
+    /// <summary>A made-up post, sent to be scored as the listener sends one, and scored.</summary>
+    private async Task<string> Posted(string rkey, string text, int minute, string why = GateReasons.Publisher)
+    {
+        Assert.True(Scorer.Ask(new ToScore(Events.PostUri(Events.Reporter, rkey), Events.Reporter, Events.Us(15, minute), why, text)));
+        await Scorer.ScoreWaitingAsync(50, TimeSpan.FromSeconds(1), Ct);
+        return Events.PostUri(Events.Reporter, rkey);
     }
 
     [Fact]
     public async Task The_api_needs_a_token_and_a_role_and_changing_needs_the_role_that_changes()
     {
-        Assert.Equal(HttpStatusCode.Unauthorized, (await Client(roles: null).GetAsync("/desk/api/feed", Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client("Social.Images.Write").GetAsync("/desk/api/feed", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Client(roles: null).GetAsync("/desk/api/channels", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Client("Social.Images.Write").GetAsync("/desk/api/channels", Ct)).StatusCode);
+        await Define();
 
         var reader = Client("Social.Read");
         Assert.False((await Json(await reader.GetAsync("/desk/api/me", Ct)))["canChange"]!.GetValue<bool>());
-        await Json(await reader.GetAsync("/desk/api/feed", Ct));
+        await Json(await reader.GetAsync("/desk/api/channels", Ct));
+        await Json(await reader.GetAsync($"/desk/api/posts?channel={Agenda}", Ct));
+        await Json(await reader.GetAsync($"/desk/api/account?did={Events.Rep}", Ct));
         Assert.Equal(HttpStatusCode.Forbidden, (await reader.PostAsJsonAsync(
-            "/desk/api/marks", new { post = Events.PostUri(Events.Rep, "d0"), mark = "less" }, Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await reader.PutAsJsonAsync("/desk/api/follows", new { did = Events.Rep }, Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await reader.DeleteAsync($"/desk/api/follows?did={Events.Rep}", Ct)).StatusCode);
+            "/desk/api/marks", new { channel = Agenda, post = Events.PostUri(Events.Rep, "d0"), mark = "less" }, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await reader.PutAsJsonAsync(
+            "/desk/api/channel", new { channel = Agenda, name = "Agenda", belongs = new[] { Match }, doesNotBelong = new[] { Vote } }, Ct)).StatusCode);
     }
 
     [Fact]
-    public async Task The_three_views_show_what_the_feed_keeps_what_it_leaves_out_and_what_is_close_to_the_line()
+    public async Task The_channels_come_with_their_sentences_and_counts_and_the_first_is_made_when_there_is_none()
     {
-        await Follow(Events.Reporter, "news");
-        var vote = await Posted("reporter.example.com", Events.Reporter, "d1-vote", Vote, 1);
-        var match = await Posted("reporter.example.com", Events.Reporter, "d1-match", Match, 2);
+        var first = await Json(await Client().GetAsync("/desk/api/channels", Ct));
+
+        var agenda = Assert.Single(first["channels"]!.AsArray())!;
+        Assert.True(first["scoring"]!.GetValue<bool>());
+        Assert.Equal(("legislative-agenda", "Legislative agenda"), (agenda["key"]!.GetValue<string>(), agenda["name"]!.GetValue<string>()));
+        Assert.Equal(6, agenda["belongs"]!.AsArray().Count);
+        Assert.Equal((0, 0.3), (agenda["line"]!.GetValue<double>(), agenda["minCloseness"]!.GetValue<double>()));
+
+        await Define();
+        await Posted("c1", Vote, 1);
+        var both = await Json(await Client().GetAsync("/desk/api/channels", Ct));
+
+        var made = both["channels"]!.AsArray().Single(c => c!["key"]!.GetValue<string>() == Agenda)!;
+        Assert.Equal(2, both["channels"]!.AsArray().Count);
+        Assert.Equal([Vote], made["belongs"]!.AsArray().Select(s => s!.GetValue<string>()));
+        Assert.Equal((1, 0, 0.4), (made["posts"]!.GetValue<long>(), made["justOutside"]!.GetValue<long>(), made["minCloseness"]!.GetValue<double>()));
+    }
+
+    [Fact]
+    public async Task Changing_a_channel_keeps_what_wasnt_given_scores_its_posts_again_and_refuses_what_it_cant_take()
+    {
+        await Define();
+        var vote = await Posted("s1", Vote, 1);
+
+        var changed = await Json(await Client().PutAsJsonAsync(
+            "/desk/api/channel", new { channel = Agenda, belongs = new[] { " " + Match + " ", "" }, doesNotBelong = new[] { Vote } }, Ct));
+        while (await Scorer.RescoreSomeAsync(Ct))
+        {
+        }
+
+        Assert.Equal(("Agenda", 0.4, true), (changed["name"]!.GetValue<string>(), changed["minCloseness"]!.GetValue<double>(), changed["rescoring"]!.GetValue<bool>()));
+        Assert.Equal([Match], changed["belongs"]!.AsArray().Select(s => s!.GetValue<string>()));
+        Assert.DoesNotContain(vote, Posts(await Feed()));
+
+        async Task Refused(object body) =>
+            Assert.Equal(HttpStatusCode.BadRequest, (await Client().PutAsJsonAsync("/desk/api/channel", body, Ct)).StatusCode);
+        await Refused(new { channel = Agenda, belongs = Array.Empty<string>(), doesNotBelong = new[] { Vote } });
+        await Refused(new { channel = Agenda, belongs = new[] { Match }, doesNotBelong = Enumerable.Repeat("x", 13).Select((x, i) => x + i).ToArray() });
+        await Refused(new { channel = Agenda, belongs = new[] { new string('x', 301) }, doesNotBelong = new[] { Vote } });
+        await Refused(new { channel = Agenda, belongs = new[] { Match }, doesNotBelong = new[] { Vote }, line = 2 });
+        await Refused(new { channel = "Not A Key", name = "New", belongs = new[] { Match }, doesNotBelong = new[] { Vote } });
+        // A new channel needs a name.
+        await Refused(new { channel = "new-one", belongs = new[] { Match }, doesNotBelong = new[] { Vote } });
+    }
+
+    [Fact]
+    public async Task The_two_views_show_what_is_in_the_channel_and_what_just_missed_it()
+    {
+        await Define();
+        var vote = await Posted("d1-vote", Vote, 1);
+        var near = await Posted("d1-near", "Senators cast lots about weather tomorrow morning", 2, GateReasons.Draw);
+        await Posted("d1-match", Match, 3);
 
         var kept = await Feed();
-        var leftOut = await Feed("?view=not");
+        var outside = await Feed("&view=outside");
 
         Assert.Equal([vote], Posts(kept));
-        Assert.Equal([match], Posts(leftOut));
-        Assert.Equal("kept", kept["posts"]![0]!["verdict"]!.GetValue<string>());
-        Assert.True(kept["posts"]![0]!["score"]!.GetValue<double>() > 0);
-        Assert.Equal("left out", leftOut["posts"]![0]!["verdict"]!.GetValue<string>());
-        Assert.Equal("news", kept["posts"]![0]!["by"]!["kind"]!.GetValue<string>());
-        Assert.Equal("reporter.example.com", kept["posts"]![0]!["by"]!["handle"]!.GetValue<string>());
-        Assert.Equal(1, kept["counts"]!["euthyna"]!["all"]!.GetValue<long>());
-        Assert.Equal(1, kept["counts"]!["not"]!["all"]!.GetValue<long>());
-        // Neither score is near the line, so nothing is borderline.
-        Assert.Empty(Posts(await Feed("?view=borderline")));
-        Assert.Equal(HttpStatusCode.BadRequest, (await Client().GetAsync("/desk/api/feed?view=everything", Ct)).StatusCode);
-    }
-
-    [Fact]
-    public async Task A_members_post_is_always_kept_whatever_it_scores()
-    {
-        await Follow(Events.Rep, "member");
-        var match = await Posted("rep.example.com", Events.Rep, "d2-match", Match, 1);
-
-        var kept = await Feed();
-
-        Assert.Equal([match], Posts(kept));
-        Assert.Equal("always kept", kept["posts"]![0]!["verdict"]!.GetValue<string>());
-        Assert.Empty(Posts(await Feed("?view=not")));
+        Assert.Equal([near], Posts(outside));
+        var post = kept["posts"]![0]!;
+        Assert.Equal((Events.Reporter, "publisher", 1.0, 1.0), (
+            post["by"]!.GetValue<string>(), post["why"]!.GetValue<string>(), post["score"]!.GetValue<double>(), post["closeness"]!.GetValue<double>()));
+        Assert.Null(post["mark"]);
+        Assert.Equal("draw", outside["posts"]![0]!["why"]!.GetValue<string>());
+        Assert.InRange(outside["posts"]![0]!["closeness"]!.GetValue<double>(), 0.35, 0.4);
+        Assert.Equal((1, 1), (kept["counts"]!["in"]!["all"]!.GetValue<long>(), kept["counts"]!["outside"]!["all"]!.GetValue<long>()));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client().GetAsync($"/desk/api/posts?channel={Agenda}&view=everything", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client().GetAsync("/desk/api/posts?channel=nothing", Ct)).StatusCode);
     }
 
     [Fact]
     public async Task A_mark_shows_on_the_post_counts_as_an_example_and_can_be_taken_back()
     {
-        await Follow(Events.Reporter, "news");
-        var vote = await Posted("reporter.example.com", Events.Reporter, "d3-vote", Vote, 1);
-        var other = await Posted("reporter.example.com", Events.Reporter, "d3-other", Vote + " again", 2);
+        await Define();
+        var vote = await Posted("d3-vote", Vote, 1);
+        var other = await Posted("d3-other", Vote + " again", 2);
 
         var marked = await Mark(vote, "less");
 
@@ -140,14 +185,17 @@ public sealed class DeskTests : IClassFixture<McpEndpointTests.Factory>, IDispos
         var feed = await Feed();
         Assert.Equal("less", feed["posts"]!.AsArray().Single(p => p!["post"]!.GetValue<string>() == vote)!["mark"]!.GetValue<string>());
         Assert.Null(feed["posts"]!.AsArray().Single(p => p!["post"]!.GetValue<string>() == other)!["mark"]);
-        Assert.Equal(2, feed["counts"]!["euthyna"]!["all"]!.GetValue<long>());
-        Assert.Equal(1, feed["counts"]!["euthyna"]!["unmarked"]!.GetValue<long>());
-        Assert.Equal([other], Posts(await Feed("?unmarked=true")));
+        Assert.Equal(2, feed["counts"]!["in"]!["all"]!.GetValue<long>());
+        Assert.Equal(1, feed["counts"]!["in"]!["unmarked"]!.GetValue<long>());
+        Assert.Equal([other], Posts(await Feed("&unmarked=true")));
         // The marked post is now the closest example of what doesn't belong to a post that says the same.
-        var why = await Json(await Client().GetAsync($"/desk/api/why?post={Uri.EscapeDataString(other)}", Ct));
+        var why = await Json(await Client().GetAsync($"/desk/api/why?channel={Agenda}&post={Uri.EscapeDataString(other)}", Ct));
+        Assert.True(why["scored"]!.GetValue<bool>());
         Assert.Equal(vote, why["doesNotBelong"]![0]!["post"]!.GetValue<string>());
         Assert.NotNull(why["doesNotBelong"]![0]!["markedAt"]);
-        Assert.NotNull(why["belongs"]![0]!["topicLine"]);
+        Assert.Equal(Vote, why["belongs"]![0]!["sentence"]!.GetValue<string>());
+        Assert.Equal(("publisher", 0.4), (why["why"]!.GetValue<string>(), why["minCloseness"]!.GetValue<double>()));
+        Assert.True(why["now"]!.GetValue<double>() < 0.6);
 
         // The later mark decides, and "none" takes the mark back.
         Assert.Equal("more", (await Mark(vote, "more"))["mark"]!.GetValue<string>());
@@ -156,48 +204,62 @@ public sealed class DeskTests : IClassFixture<McpEndpointTests.Factory>, IDispos
         Assert.Null(cleared["mark"]);
         Assert.Equal(0, cleared["agreement"]!["markedMore"]!.GetValue<int>());
         Assert.Equal(0, cleared["agreement"]!["markedLess"]!.GetValue<int>());
-        Assert.Equal(2, (await Feed())["counts"]!["euthyna"]!["unmarked"]!.GetValue<long>());
-        Assert.Empty(factory.Services.GetRequiredService<Scorer>().Examples);
-        Assert.Equal(HttpStatusCode.BadRequest, (await Client().PostAsJsonAsync("/desk/api/marks", new { post = "https://example.com/p", mark = "less" }, Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await Client().PostAsJsonAsync("/desk/api/marks", new { post = vote, mark = "maybe" }, Ct)).StatusCode);
+        Assert.Equal(2, (await Feed())["counts"]!["in"]!["unmarked"]!.GetValue<long>());
+        Assert.Empty(Scorer.Examples);
+
+        async Task Refused(object body) =>
+            Assert.Equal(HttpStatusCode.BadRequest, (await Client().PostAsJsonAsync("/desk/api/marks", body, Ct)).StatusCode);
+        await Refused(new { channel = Agenda, post = "https://example.com/p", mark = "less" });
+        await Refused(new { channel = Agenda, post = vote, mark = "maybe" });
+        await Refused(new { channel = "nothing", post = vote, mark = "less" });
+        // A post the service doesn't hold has no numbers to be an example with.
+        await Refused(new { channel = Agenda, post = Events.PostUri(Events.Stranger, "never"), mark = "less" });
+        var unheld = await Json(await Client().GetAsync($"/desk/api/why?channel={Agenda}&post={Uri.EscapeDataString(Events.PostUri(Events.Stranger, "never"))}", Ct));
+        Assert.False(unheld["scored"]!.GetValue<bool>());
     }
 
     [Fact]
     public async Task A_page_ends_with_a_cursor_for_the_next()
     {
-        await Follow(Events.Reporter, "news");
-        var first = await Posted("reporter.example.com", Events.Reporter, "d4-a", Vote, 1);
-        var second = await Posted("reporter.example.com", Events.Reporter, "d4-b", Vote + " today", 2);
+        await Define();
+        var first = await Posted("d4-a", Vote, 1);
+        var second = await Posted("d4-b", Vote + " today", 2);
 
-        var page = await Feed("?limit=1");
-        var next = await Feed($"?limit=1&cursor={page["cursor"]!.GetValue<string>()}");
+        var page = await Feed("&limit=1");
+        var next = await Feed($"&limit=1&cursor={Uri.EscapeDataString(page["cursor"]!.GetValue<string>())}");
 
         Assert.Equal([second], Posts(page));
         Assert.Equal([first], Posts(next));
-        Assert.Equal(HttpStatusCode.BadRequest, (await Client().GetAsync("/desk/api/feed?cursor=abc", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client().GetAsync($"/desk/api/posts?channel={Agenda}&cursor=abc", Ct)).StatusCode);
     }
 
     [Fact]
-    public async Task An_account_is_added_to_the_follow_list_given_a_kind_and_taken_off()
+    public async Task An_account_comes_with_what_was_counted_of_it_and_why_its_posts_are_scored()
     {
-        var before = await Json(await Client().GetAsync($"/desk/api/account?did={Events.Rep}", Ct));
-        Assert.False(before["followed"]!.GetValue<bool>());
+        var before = await Json(await Client().GetAsync($"/desk/api/account?did={Events.Reporter}", Ct));
+        Assert.False(before["counted"]!.GetValue<bool>());
+        Assert.Equal(50, before["drawOneIn"]!.GetValue<int>());
 
-        await Follow(Events.Rep);
-        var added = await Json(await Client().GetAsync($"/desk/api/account?did={Events.Rep}", Ct));
-        // The handle is the one Bluesky gives for the DID, and the kind is "other" until said.
-        Assert.True(added["followed"]!.GetValue<bool>());
-        Assert.Equal("rep.example.com", added["handle"]!.GetValue<string>());
-        Assert.Equal("other", added["kind"]!.GetValue<string>());
+        var tallies = factory.Services.GetRequiredService<Tallies>();
+        for (var i = 0; i < 12; i++)
+        {
+            tallies.Posted(Events.Reporter, Events.Us(15, i), original: i > 0, site: i > 1 ? "news.example.com" : null);
+        }
+        tallies.Responded(Events.Reporter, Events.Us(15, 30));
+        tallies.Posted(Events.Stranger, Events.Us(15, 31), true, null);
 
-        await Follow(Events.Rep, "member");
-        Assert.Equal("member", (await Json(await Client().GetAsync($"/desk/api/account?did={Events.Rep}", Ct)))["kind"]!.GetValue<string>());
+        var counted = await Json(await Client().GetAsync($"/desk/api/account?did={Events.Reporter}", Ct));
+        var stranger = await Json(await Client().GetAsync($"/desk/api/account?did={Events.Stranger}", Ct));
 
-        await Json(await Client().DeleteAsync($"/desk/api/follows?did={Events.Rep}", Ct));
-        Assert.False((await Json(await Client().GetAsync($"/desk/api/account?did={Events.Rep}", Ct)))["followed"]!.GetValue<bool>());
-
-        Assert.Equal(HttpStatusCode.BadRequest, (await Client().PutAsJsonAsync("/desk/api/follows", new { did = "did:plc:nobody" }, Ct)).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await Client().PutAsJsonAsync("/desk/api/follows", new { did = Events.Rep, kind = "friend" }, Ct)).StatusCode);
+        Assert.Equal((true, "publisher", "news.example.com"), (counted["counted"]!.GetValue<bool>(), counted["why"]!.GetValue<string>(), counted["site"]!.GetValue<string>()));
+        Assert.Equal((12, 11, 10, 1, 1), (
+            counted["posts"]!.GetValue<double>(), counted["originals"]!.GetValue<double>(), counted["linked"]!.GetValue<double>(),
+            counted["oneSite"]!.GetValue<double>(), counted["responsesADay"]!.GetValue<double>()));
+        Assert.Equal((10, 25), (counted["needs"]!["posts"]!.GetValue<double>(), counted["needs"]!["responsesADay"]!.GetValue<double>()));
+        Assert.NotNull(counted["countingSince"]);
+        Assert.True(stranger["counted"]!.GetValue<bool>());
+        Assert.Null(stranger["why"]);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client().GetAsync("/desk/api/account?did=someone", Ct)).StatusCode);
     }
 
     [Fact]

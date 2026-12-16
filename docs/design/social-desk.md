@@ -9,10 +9,11 @@ in the light theme only.
 
 ## The Bluesky client
 
-A person reads the posts the Euthyna Feed kept and the ones it left out,
-marks the ones the scoring got wrong, and acts on Bluesky as an account they
-choose: replies, quotes, posts, likes, reposts and follows. Beside each post
-they can see why it scored as it did and change our follow list.
+A person reads a channel: the posts the scoring put in it and the ones that
+just missed it. They mark the ones the scoring got wrong, change what the
+channel is for, and act on Bluesky as an account they choose: replies,
+quotes, posts, likes, reposts and follows. Beside each post they can see why
+it scored as it did and what the service has counted of its author.
 
 ### Who talks to whom
 
@@ -20,11 +21,11 @@ The page talks to two things, and they are kept apart.
 
 | | The page asks | Signed in with |
 |---|---|---|
-| **Our service** | Which posts are in a view, each post's score and mark, why it scored so, the follow list, and a link's card. | Entra ID |
+| **Our service** | The channels, which posts are in a view, each post's score and mark, why it scored so, its author's counts, and a link's card. | Entra ID |
 | **Bluesky** | The posts themselves (words, pictures, counts, threads, profiles), and every public act. | The chosen Bluesky account |
 
 The service returns pointers to posts, never their words: the page reads each
-post from Bluesky, as [listening.md](listening.md) has the feed do. Public
+post from Bluesky, so a post its author deleted is gone from the page. Public
 acts go from the browser straight to Bluesky as the person's chosen account.
 They don't pass through the service, and the service holds no session for
 them. This is different from the posting tools in [posting.md](posting.md),
@@ -42,7 +43,7 @@ The token is kept in the browser and sent only to this service, and renewed
 with its refresh token.
 
 - `Social.Read` or `Social.Posts.Write` reads.
-- `Social.Posts.Write` marks posts and changes the follow list.
+- `Social.Posts.Write` marks posts and changes a channel.
 
 `https://<the service's address>/desk/signin` has to be a redirect URI on
 `euthyna-social-mcp-client`, in its public-client platform.
@@ -60,27 +61,29 @@ Bluesky identifies the desk by a document the service serves at
 `/desk/client-metadata.json`, so the desk works at whatever https address the
 service has.
 
-### The three views
+### A channel's two views
+
+The page shows one channel at a time, the legislative agenda first; with
+more than one channel, a menu beside the name chooses. [listening.md](listening.md)
+says what a channel is and how a post comes to be in one.
 
 | View | Holds |
 |---|---|
-| **Euthyna** | What the scoring keeps: posts at or over the line, and every post of a member or committee. |
-| **Euthyna Not** | What the scoring leaves out. |
-| **Borderline** | Scored posts within `Desk:BorderlineMargin` (0.03) of the line, either side: where a mark teaches most. |
+| **In the channel** | The posts the scoring puts in the channel, newest first. |
+| **Just outside** | The posts that missed it by no more than 0.05: where a mark teaches most. |
 
-Each can be narrowed to posts not yet marked. The views show what the
-scoring decides, whether or not `Listening:Filtering` is on, so marking can
-start before the feed filters.
+Each can be narrowed to posts not yet marked.
 
 ### Marking
 
 Under every post is a strip, set apart from the public acts: **Less**,
-**More**, the post's score and what the scoring did with it. A mark is saved
-as soon as it is made and can be undone. Marks are kept where the feed's own
-signals are (`feed_signals`), as `requestMore` and `requestLess` from the
-viewer `entra:<the person's object id>`, so the scoring learns from them the
-same way. Undo adds a `markCleared` row: the record keeps what happened, and
-a post whose latest mark is cleared is no longer an example.
+**More**, and the post's score and closeness. Beside the author's name is
+why the post was scored at all: its author posts like a publisher, draws
+attention, or the post was drawn at random. A mark is saved as soon as it is
+made and can be undone. It is kept in `channel_marks` as it was made, from
+`entra:<the person's object id>`; undoing adds a row, so the record keeps
+what happened, and a post whose latest mark is taken back is no longer an
+example. After a mark the channel's kept posts are scored again.
 
 Above the posts the page says how often the scoring agrees with the marks.
 
@@ -89,12 +92,17 @@ replies, `O` opens the thread.
 
 ### Beside a post
 
-- **Why this post is here**: its score against the line, and the marked
-  posts and topic sentences it is closest to on each side.
-- **Its author**: whether they are on our follow list, since when and as
-  what kind, with add, remove and change of kind. The follow list is private
-  and separate from following on Bluesky, which is its own button and a
-  public act.
+- **Why this post is here**: its score against the channel's line, its
+  closeness against the channel's, and the sentences and marked posts it is
+  closest to on each side.
+- **Its author**: what the service has counted of the account (posts, how
+  many are its own, how many carry a link, how many of the links go to one
+  site, responses a day) beside what the gate asks for, and so why its posts
+  are scored or aren't. Following on Bluesky is its own button, and a public
+  act.
+- **What the channel is for**: its sentences of what belongs and what
+  doesn't, and the score and closeness a post needs. **Change the channel**
+  opens them to be edited; saving scores the channel's kept posts again.
 
 ### What the service answers
 
@@ -103,11 +111,12 @@ Under `/desk/api`, all with a token:
 | | |
 |---|---|
 | `GET me` | The person's name, and whether they can change things. |
-| `GET feed?view=&unmarked=&cursor=` | A page of a view: pointers, authors, scores, marks; the counts; the agreement. |
-| `GET why?post=` | Why a post scored as it did. |
-| `POST marks` | Mark a post More or Less, or clear its mark. |
-| `GET account?did=` | An account's place on the follow list. |
-| `PUT follows`, `DELETE follows?did=` | Add to the list or set the kind; remove. |
+| `GET channels` | Each channel: its name, sentences, line and closeness, its counts and its agreement. |
+| `PUT channel` | Set a channel's sentences, line and closeness, or make a channel. |
+| `GET posts?channel=&view=&unmarked=&cursor=` | A page of a view: pointers, authors, why each was scored, scores, marks; the counts; the agreement. |
+| `GET why?channel=&post=` | Why a post scored as it did. |
+| `POST marks` | Mark a post More or Less in a channel, or take its mark back. |
+| `GET account?did=` | What the service has counted of an account, and what the gate asks for. |
 | `GET link-card?url=`, `GET link-card/image?url=` | A link's card for a post being written, read by the service because a browser can't read another site's page. |
 
 Open, with nothing of Euthyna's data in them: `/desk/`, its assets,
@@ -129,7 +138,8 @@ been run against made-up posts.
 
 ### Not built
 
-- Notifications, search, and reading any feed but ours.
+- Notifications, search, and reading a Bluesky feed.
+- Making a channel, or renaming one, from the page. The service takes both.
 - Pictures and video in a post being written. A post can carry words, a
   link's card, and a quoted post.
 - Other platforms.

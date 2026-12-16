@@ -87,6 +87,7 @@ select { width: auto; padding-right: var(--space-2); }
 /* The page */
 .main { max-width: var(--width-content); margin: 0 auto; padding: var(--space-8) var(--space-12) var(--space-16); }
 .lead { margin-top: var(--space-1); }
+.heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); }
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin-top: var(--space-5); border-bottom: 1px solid var(--line); }
 .tabs { display: flex; gap: var(--space-6); }
 .tab {
@@ -158,6 +159,10 @@ kbd {
   border-radius: var(--radius-sm); background: var(--bg-sunken); font-family: var(--font-mono); font-size: 12px;
 }
 
+.sentences { display: flex; flex-direction: column; gap: var(--space-2); }
+.count-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.count-value { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
+
 /* Dialogs */
 .modal {
   width: min(560px, calc(100vw - var(--space-8))); max-height: calc(100vh - var(--space-12)); padding: 0; border: 0;
@@ -184,3 +189,8 @@ kbd {
   .side { position: static; max-width: none; }
   .account-words { display: none; }
 }
+
+/* Changing a channel */
+textarea.sentences-edit { font-size: 15px; line-height: 22px; }
+.numbers { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.number { flex: 1 1 160px; display: flex; flex-direction: column; gap: var(--space-1); }

@@ -49,7 +49,7 @@ async function start() {
     me = await service.me();
   } catch (e) {
     render(e instanceof NotAllowed
-      ? <Welcome config={config} signedInWithoutRole trouble="You are signed in, but your account doesn’t have a role on the social service. Ask for Social.Read, and Social.Posts.Write to mark posts and change the follow list." />
+      ? <Welcome config={config} signedInWithoutRole trouble="You are signed in, but your account doesn’t have a role on the social service. Ask for Social.Read, and Social.Posts.Write to mark posts and change a channel." />
       : <Welcome config={config} trouble={signedIn() ? words(e) : undefined} />, root);
     return;
   }

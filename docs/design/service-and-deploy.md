@@ -18,7 +18,7 @@ over a WebSocket, and Bluesky's API is plain HTTP.
 Tests use xUnit v3 on Microsoft.Testing.Platform (`dotnet test --solution
 Social.slnx`). The runtime image is the chiseled ASP.NET one: no shell or
 package manager, and a non-root user. The image also carries the embedding
-model that scores the feed's posts, which the build fetches and checks by
+model that scores posts for the channels, which the build fetches and checks by
 hash (see [listening.md](listening.md#the-model)), and the Social Desk's
 pages, which a Node stage of the build type-checks and bundles from
 `src/desk/` (see [social-desk.md](social-desk.md)).
@@ -53,9 +53,8 @@ because one consumer of that stream is what we want.
 
 The deploy also hands the app its posting settings, from the `production`
 environment's variables: the key vault's address and the name of each
-account's secret (see [posting.md](posting.md)), and who the Euthyna Feed
-shows its posts to (see [listening.md](listening.md)). It prints how many
-were given, never what they are.
+account's secret (see [posting.md](posting.md)). It prints how many were
+given, never what they are.
 
 The workflow's logs are public. Its steps print states and the public address,
 and `az` runs with `--output none` so the app's configuration isn't printed.

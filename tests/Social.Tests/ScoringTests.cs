@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Http.Headers;
 using System.Numerics.Tensors;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -51,43 +49,6 @@ public sealed class WordsEmbedder : IEmbedder
     }
 }
 
-public sealed class PostWordsTests
-{
-    [Fact]
-    public void A_posts_words_are_its_text_its_links_card_its_images_descriptions_and_the_post_it_quotes()
-    {
-        var post = JsonNode.Parse(
-            """
-            {
-              "uri": "at://did:plc:reporter/app.bsky.feed.post/p1",
-              "record": {
-                "text": "A made-up headline",
-                "embed": {
-                  "$type": "app.bsky.embed.recordWithMedia",
-                  "media": {
-                    "external": { "uri": "https://news.example.com/a", "title": "The card's title", "description": "The card's description" },
-                    "images": [ { "alt": "A made-up chart" } ]
-                  }
-                }
-              },
-              "embed": { "record": { "record": { "value": { "text": "The quoted post" } } } }
-            }
-            """);
-
-        Assert.Equal("A made-up headline\nThe card's title\nThe card's description\nA made-up chart\nThe quoted post", PostWords.Of(post));
-    }
-
-    [Fact]
-    public void A_plain_quote_and_a_post_with_nothing_but_a_picture_are_read_too()
-    {
-        var quote = JsonNode.Parse("""{ "record": { "text": "Look at this" }, "embed": { "record": { "value": { "text": "The quoted post" } } } }""");
-        var picture = JsonNode.Parse("""{ "record": { "text": "", "embed": { "images": [ { "alt": "" } ] } } }""");
-
-        Assert.Equal("Look at this\nThe quoted post", PostWords.Of(quote));
-        Assert.Equal("", PostWords.Of(picture));
-    }
-}
-
 /// <summary>The real model, where SOCIAL_TEST_MODEL names the folder its files are in, as the workflow does; skipped elsewhere.</summary>
 public sealed class OnnxEmbedderTests
 {
@@ -135,54 +96,203 @@ public sealed class OnnxEmbedderTests
     }
 }
 
-/// <summary>Scoring the feed's posts, Euthyna Not, and the tools that show and steer the scoring. Every post is made up.</summary>
-public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDisposable
+/// <summary>Scoring posts against channels. Every post is made up.</summary>
+public sealed class ScorerTests
 {
-    private const string Us = "did:web:localhost";
-    private const string OurFeed = "at://did:plc:7zuwz6y53rxw5g3bm7qo4sgt/app.bsky.feed.generator/euthyna";
-    private const string NotFeed = "at://did:plc:7zuwz6y53rxw5g3bm7qo4sgt/app.bsky.feed.generator/euthyna-not";
-    private const string Viewer = "did:plc:viewer";
+    private const string Agenda = "agenda";
     private const string Vote = "Senators and representatives cast votes on bills after hearings in committees";
     private const string Match = "The teams played two games and the players kept the scores close";
-    private static readonly DateTimeOffset Now = new(2026, 12, 9, 17, 0, 0, TimeSpan.Zero);
+    private const string LikeVote = "Senators cast votes on bills in committees today";
+    private const string NearVote = "Senators cast lots about weather tomorrow morning";
+    private const string Weather = "Weather tomorrow morning looks sunny";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private readonly McpEndpointTests.Factory shared;
-    private readonly WebApplicationFactory<Program> factory;
-    private readonly KnownKeys keys = new();
-    private readonly ViewerKey key = new();
+    private readonly ListeningOptions options = new();
+    private readonly InMemoryListeningStore store = new();
+    private readonly Scorer scorer;
 
-    public ScoringTests(McpEndpointTests.Factory shared)
+    public ScorerTests() => scorer = new Scorer(store, new WordsEmbedder(), Options.Create(options));
+
+    /// <summary>The test's channel. A post needs a closeness of 0.4: LikeVote has 0.77 and NearVote 0.36, just short.</summary>
+    private Task<Channel> Define(string[]? belongs = null, string[]? doesNotBelong = null) =>
+        scorer.SetChannelAsync(Agenda, "Agenda", belongs ?? [Vote], doesNotBelong ?? [Match], 0f, 0.4f, Ct);
+
+    private static string Uri(string rkey) => Events.PostUri(Events.Reporter, rkey);
+
+    private async Task<string> Scored(string rkey, string words, int minute = 1)
     {
-        this.shared = shared;
-        shared.World.Handles["projecteuthyna.com"] = "did:plc:7zuwz6y53rxw5g3bm7qo4sgt";
-        shared.World.Handles["rep.example.com"] = Events.Rep;
-        shared.World.Handles["reporter.example.com"] = Events.Reporter;
-        shared.World.Handles["viewer.example.com"] = Viewer;
-        keys.Keys[Viewer] = key.Multibase;
-        factory = shared.WithWebHostBuilder(builder =>
+        Assert.True(scorer.Ask(new ToScore(Uri(rkey), Events.Reporter, Events.Us(15, minute), GateReasons.Publisher, words)));
+        await scorer.ScoreWaitingAsync(50, TimeSpan.FromSeconds(1), Ct);
+        return Uri(rkey);
+    }
+
+    private async Task<string[]> Page(ChannelView view) =>
+        [.. (await store.PageAsync(Agenda, view, scorer.Channels[Agenda].Bar(scorer.Margin), false, 50, null, null, Ct)).Select(p => p.PostUri)];
+
+    private async Task Settle()
+    {
+        await scorer.RefreshAsync(Ct);
+        while (await scorer.RescoreSomeAsync(Ct))
         {
-            builder.UseSetting("Listening:FeedViewers", "@viewer.example.com");
-            builder.ConfigureTestServices(services =>
-            {
-                services.AddSingleton<IDidKeys>(keys);
-                services.AddSingleton<IEmbedder, WordsEmbedder>();
-            });
-        });
+        }
     }
 
-    public void Dispose()
+    private Task Mark(string post, string mark, int second) =>
+        store.MarkAsync(new ChannelMark(Agenda, post, mark, "entra:someone", new DateTimeOffset(2026, 12, 12, 16, 0, second, TimeSpan.Zero)), Ct);
+
+    [Fact]
+    public async Task With_no_channel_kept_the_first_is_the_legislative_agenda()
     {
-        factory.Dispose();
-        key.Dispose();
+        Assert.Empty(scorer.Channels);
+
+        await scorer.RefreshAsync(Ct);
+
+        var channel = Assert.Single(scorer.Channels.Values);
+        Assert.Equal(("legislative-agenda", "Legislative agenda", 0f, 0.3f), (channel.Key, channel.Name, channel.Line, channel.MinCloseness));
+        Assert.Equal(6, channel.Belongs.Count);
+        Assert.Equal(6, channel.DoesNotBelong.Count);
+        Assert.All(channel.Belongs.Concat(channel.DoesNotBelong), line => Assert.NotEmpty(line.Vector));
+        // It is kept, so the next reading finds it and makes no other.
+        await new Scorer(store, new WordsEmbedder(), Options.Create(options)).RefreshAsync(Ct);
+        Assert.Single(await store.ChannelsAsync(Ct));
     }
 
-    private Scorer Scorer => factory.Services.GetRequiredService<Scorer>();
+    [Fact]
+    public async Task A_post_close_to_what_belongs_is_in_the_channel_one_just_short_is_beside_it_and_the_rest_arent_kept()
+    {
+        await Define();
 
-    private IListeningStore Store => factory.Services.GetRequiredService<IListeningStore>();
+        var like = await Scored("like", LikeVote, 1);
+        var near = await Scored("near", NearVote, 2);
+        await Scored("weather", Weather, 3);
+        await Scored("match", Match, 4);
 
-    private async Task<McpClient> Connect(string roles = "Social.Read,Social.Posts.Write")
+        Assert.Equal([like], await Page(ChannelView.In));
+        Assert.Equal([near], await Page(ChannelView.Outside));
+        Assert.Null(await store.VectorAsync(Uri("weather"), Ct));
+        Assert.Null(await store.VectorAsync(Uri("match"), Ct));
+        var kept = (await store.PostAsync(Agenda, like, Ct))!;
+        Assert.Equal((Events.Reporter, GateReasons.Publisher), (kept.AuthorDid, kept.Why));
+        Assert.True(kept.Closeness > 0.6f && kept.Score == kept.Closeness);
+        Assert.Equal(new ScoringCounts(4, 2, 0, 0), scorer.Counts);
+    }
+
+    [Fact]
+    public async Task A_post_is_scored_for_every_channel_and_kept_where_it_comes_near()
+    {
+        await Define();
+        await scorer.SetChannelAsync("sport", "Sport", [Match], [Vote], 0f, 0.4f, Ct);
+
+        var like = await Scored("like", LikeVote, 1);
+        var match = await Scored("match", Match, 2);
+
+        Assert.Equal([like], await Page(ChannelView.In));
+        Assert.NotNull(await store.PostAsync("sport", match, Ct));
+        Assert.Null(await store.PostAsync("sport", like, Ct));
+        Assert.Null(await store.PostAsync(Agenda, match, Ct));
+    }
+
+    [Fact]
+    public async Task A_post_marked_as_not_belonging_takes_the_posts_like_it_out_and_one_marked_as_belonging_brings_its_kind_in()
+    {
+        // With no sentence of what doesn't belong, the marks are the only examples of it.
+        await Define(doesNotBelong: []);
+        var first = await Scored("first", LikeVote, 1);
+        var same = await Scored("same", LikeVote + " again", 2);
+        var near = await Scored("near", NearVote, 3);
+        Assert.Equal([same, first], await Page(ChannelView.In));
+        Assert.Null(await store.VectorAsync(await Scored("showers", NearVote + " showers", 4), Ct));
+
+        await Mark(first, Marks.Less, 1);
+        await Mark(same, Marks.Less, 2);
+        await Mark(near, Marks.More, 3);
+        scorer.RescoreFromStart(Agenda);
+        Assert.True(scorer.Rescoring(Agenda));
+        await Settle();
+
+        // Each of the two is now the nearest example of what doesn't belong to the other.
+        Assert.Empty(await Page(ChannelView.In));
+        Assert.False(scorer.Rescoring(Agenda));
+        Assert.Equal(3, scorer.Examples.Count);
+        // A new post like the two marked Less comes nowhere near, and one like the post marked More is in.
+        Assert.Null(await store.VectorAsync(await Scored("third", LikeVote + " once more", 5), Ct));
+        var showers = await Scored("showers-again", NearVote + " showers", 6);
+        Assert.Equal([showers], await Page(ChannelView.In));
+        Assert.Equal(near, scorer.Judge(scorer.Channels[Agenda], (await store.VectorAsync(showers, Ct))!).Belongs[0].PostUri);
+    }
+
+    [Fact]
+    public async Task Agreement_scores_each_marked_post_as_if_its_own_mark_hadnt_been_made()
+    {
+        await Define(doesNotBelong: []);
+        var first = await Scored("first", LikeVote, 1);
+        var same = await Scored("same", LikeVote + " again", 2);
+        var near = await Scored("near", NearVote, 3);
+
+        await Mark(first, Marks.Less, 1);
+        await scorer.RefreshAsync(Ct);
+        // Alone, the mark isn't one the scoring would have made: without it the post is in.
+        Assert.Equal(new Agreement(1, 0, 0, 0), scorer.Agreement(scorer.Channels[Agenda]));
+
+        await Mark(same, Marks.Less, 2);
+        await Mark(near, Marks.More, 3);
+        await scorer.RefreshAsync(Ct);
+
+        // Each Less is left out by the other; the More is just short without its own mark.
+        Assert.Equal(new Agreement(2, 2, 1, 0), scorer.Agreement(scorer.Channels[Agenda]));
+    }
+
+    [Fact]
+    public async Task Changing_a_channels_sentences_scores_its_kept_posts_again()
+    {
+        await Define();
+        var like = await Scored("like", LikeVote, 1);
+
+        var set = await Define(belongs: [Match], doesNotBelong: [Vote]);
+        Assert.True(scorer.Rescoring(Agenda));
+        await Settle();
+
+        Assert.Equal(Match, Assert.Single(set.Belongs).Text);
+        Assert.Empty(await Page(ChannelView.In));
+        Assert.True((await store.PostAsync(Agenda, like, Ct))!.Score < 0);
+        // What was set is what the next copy of the service reads.
+        var again = new Scorer(store, new WordsEmbedder(), Options.Create(options));
+        await again.RefreshAsync(Ct);
+        Assert.Equal((Match, 0.4f), (again.Channels[Agenda].Belongs[0].Text, again.Channels[Agenda].MinCloseness));
+    }
+
+    [Fact]
+    public async Task More_posts_than_the_queue_holds_are_passed_over_and_counted()
+    {
+        options.ScoringQueue = 2;
+        await Define();
+
+        Assert.True(scorer.Ask(new ToScore(Uri("a"), Events.Reporter, 1, GateReasons.Draw, LikeVote)));
+        Assert.True(scorer.Ask(new ToScore(Uri("b"), Events.Reporter, 2, GateReasons.Draw, LikeVote)));
+        Assert.False(scorer.Ask(new ToScore(Uri("c"), Events.Reporter, 3, GateReasons.Draw, LikeVote)));
+
+        Assert.Equal(new ScoringCounts(0, 0, 1, 2), scorer.Counts);
+        Assert.Equal(2, await scorer.ScoreWaitingAsync(50, TimeSpan.FromSeconds(1), Ct));
+        Assert.Equal(new ScoringCounts(2, 2, 1, 0), scorer.Counts);
+        Assert.Equal(0, await scorer.ScoreWaitingAsync(50, TimeSpan.FromMilliseconds(20), Ct));
+    }
+}
+
+/// <summary>What <c>listening_status</c> tells an agent.</summary>
+public sealed class ListeningStatusTests : IClassFixture<McpEndpointTests.Factory>, IDisposable
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private readonly WebApplicationFactory<Program> factory;
+
+    public ListeningStatusTests(McpEndpointTests.Factory shared) =>
+        factory = shared.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.AddSingleton<IEmbedder, WordsEmbedder>()));
+
+    public void Dispose() => factory.Dispose();
+
+    private async Task<McpClient> Connect(string roles)
     {
         var http = factory.CreateClient();
         http.DefaultRequestHeaders.Add("X-Test-Roles", roles);
@@ -191,368 +301,109 @@ public sealed class ScoringTests : IClassFixture<McpEndpointTests.Factory>, IDis
         return await McpClient.CreateAsync(transport, cancellationToken: Ct);
     }
 
-    private static async Task<JsonElement> Call(McpClient client, string tool, object? arguments = null)
-    {
-        var result = await CallRaw(client, tool, arguments);
-        Assert.False(result.IsError == true, Said(result));
-        return result.StructuredContent!.Value;
-    }
-
-    private static async Task<CallToolResult> CallRaw(McpClient client, string tool, object? arguments = null) =>
-        await client.CallToolAsync(
-            tool,
-            arguments is null ? null : JsonSerializer.SerializeToNode(arguments)!.AsObject().ToDictionary(a => a.Key, a => (object?)a.Value),
-            cancellationToken: Ct);
-
-    private static string Said(CallToolResult result) => string.Concat(result.Content.OfType<TextContentBlock>().Select(c => c.Text));
-
-    /// <summary>A made-up post by the representative, on Bluesky and heard from the stream.</summary>
-    private async Task<string> Posted(string rkey, string text, int minute)
-    {
-        // The fake world is shared between tests, so each test's posts have their own keys.
-        shared.World.AddBlueskyPost("rep.example.com", rkey, text);
-        await factory.Services.GetRequiredService<Listener>().HandleAsync(Events.Post(Events.Rep, rkey, Events.Us(15, minute)), Ct);
-        return Events.PostUri(Events.Rep, rkey);
-    }
-
-    private async Task Follow()
-    {
-        await using var client = await Connect();
-        await Call(client, "add_to_follow_list", new { accounts = new[] { "@rep.example.com" } });
-    }
-
-    private async Task Score()
-    {
-        await Scorer.RefreshAsync(Ct);
-        await Scorer.ScoreWaitingAsync(Ct);
-    }
-
-    private async Task Signal(string post, string happened, string feed = OurFeed)
-    {
-        var request = new HttpRequestMessage(HttpMethod.Post, "/xrpc/app.bsky.feed.sendInteractions")
-        {
-            Content = new StringContent(
-                new JsonObject
-                {
-                    ["feed"] = feed,
-                    ["interactions"] = new JsonArray(new JsonObject { ["item"] = post, ["event"] = "app.bsky.feed.defs#" + happened }),
-                }.ToJsonString(),
-                System.Text.Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key.Token(Viewer, Us, Now.AddMinutes(1), "app.bsky.feed.sendInteractions"));
-        Assert.Equal(HttpStatusCode.OK, (await factory.CreateClient().SendAsync(request, Ct)).StatusCode);
-    }
-
-    private async Task<string[]> Skeleton(string feed)
-    {
-        var request = new HttpRequestMessage(HttpMethod.Get, $"/xrpc/app.bsky.feed.getFeedSkeleton?feed={Uri.EscapeDataString(feed)}");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key.Token(Viewer, Us, Now.AddMinutes(1)));
-        var response = await factory.CreateClient().SendAsync(request, Ct);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return [.. JsonNode.Parse(await response.Content.ReadAsStringAsync(Ct))!["feed"]!.AsArray().Select(i => i!["post"]!.GetValue<string>())];
-    }
-
     [Fact]
-    public async Task A_post_like_what_the_feed_is_for_scores_over_the_line_and_one_like_what_it_isnt_scores_under()
+    public async Task It_gives_the_reader_the_gate_the_scoring_and_each_channel_with_its_sentences_and_counts()
     {
-        await Follow();
-        var vote = await Posted("s1-vote", Vote, 1);
-        var match = await Posted("s1-match", Match, 2);
-
-        await Score();
-
-        var scores = (await Store.ScoresAsync([vote, match], Ct)).ToDictionary(s => s.PostUri);
-        Assert.True(scores[vote].Score > 0, $"{scores[vote].Score}");
-        Assert.True(scores[match].Score < 0, $"{scores[match].Score}");
-        Assert.Equal("made-up-words", scores[vote].Model);
-        Assert.Empty(await Store.UnscoredAsync(10, Ct));
-    }
-
-    [Fact]
-    public async Task Euthyna_Not_shows_the_posts_scored_under_the_line_and_the_feed_shows_the_rest()
-    {
-        await Follow();
-        var vote = await Posted("s2-vote", Vote, 1);
-        var match = await Posted("s2-match", Match, 2);
-        var unscored = await Posted("s2-late", Match, 3);
-        await Score();
-        var late = await Posted("s2-later", Match, 4);
-
-        // A post with no score yet is on the feed and not on Euthyna Not.
-        Assert.Equal([late, vote], await Skeleton(OurFeed));
-        Assert.Equal([unscored, match], await Skeleton(NotFeed));
-        Assert.Equal("on", (await Call(await Connect(), "feed_status")).GetProperty("scoring").GetProperty("filtering").GetString());
-
-        var described = JsonNode.Parse(await factory.CreateClient().GetStringAsync("/xrpc/app.bsky.feed.describeFeedGenerator", Ct))!;
-        Assert.Equal([OurFeed, NotFeed], described["feeds"]!.AsArray().Select(f => f!["uri"]!.GetValue<string>()));
-    }
-
-    [Fact]
-    public async Task A_post_bluesky_no_longer_has_or_one_without_words_is_kept_without_a_score_and_not_asked_for_again()
-    {
-        await Follow();
-        await factory.Services.GetRequiredService<Listener>().HandleAsync(Events.Post(Events.Rep, "s3-gone", Events.Us(15, 1)), Ct);
-        var silent = await Posted("s3-silent", "", 2);
-
-        await Score();
-
-        Assert.Empty(await Store.UnscoredAsync(10, Ct));
-        var scores = await Store.ScoresAsync([Events.PostUri(Events.Rep, "s3-gone"), silent], Ct);
-        Assert.Equal(2, scores.Count);
-        Assert.All(scores, s => Assert.Null(s.Score));
-        Assert.Empty(await Skeleton(NotFeed));
-    }
-
-    [Fact]
-    public async Task Show_less_on_a_post_leaves_the_next_post_like_it_out_and_show_more_on_Euthyna_Not_brings_its_kind_back()
-    {
-        await Follow();
-        const string rally = "Thousands marched downtown carrying banners on Saturday";
-        var first = await Posted("s4-first", rally, 1);
-        await Score();
-        var before = (await Store.ScoresAsync([first], Ct)).Single().Score!.Value;
-
-        await Signal(first, "requestLess");
-        var second = await Posted("s4-second", rally + " again", 2);
-        await Score();
-
-        var after = (await Store.ScoresAsync([second], Ct)).Single().Score!.Value;
-        Assert.True(after < 0 && after < before - 0.2f, $"{before} then {after}");
-        Assert.Contains(second, await Skeleton(NotFeed));
-        // The marked post's own score stands: its mark teaches the scoring about the posts that follow.
-        Assert.Equal(before, (await Store.ScoresAsync([first], Ct)).Single().Score!.Value);
-
-        await Signal(second, "requestMore", NotFeed);
-        await Signal(first, "requestMore", NotFeed);
-        var third = await Posted("s4-third", rally + " once more", 3);
-        await Score();
-
-        Assert.True((await Store.ScoresAsync([third], Ct)).Single().Score > 0);
-        Assert.DoesNotContain(third, await Skeleton(NotFeed));
-    }
-
-    [Fact]
-    public async Task The_examples_are_one_for_each_marked_post_and_a_like_says_a_post_belongs()
-    {
-        await Follow();
-        var liked = await Posted("s5-liked", Vote, 1);
-        var changed = await Posted("s5-changed", Match, 2);
-        var seen = await Posted("s5-seen", Match + " today", 3);
-        await Score();
-
-        await Signal(liked, "interactionLike");
-        await Signal(changed, "requestMore");
-        await Signal(changed, "interactionLike");
-        await Signal(changed, "requestLess");
-        await Signal(seen, "interactionSeen");
-        await Signal(seen, "clickthroughItem");
-        await Scorer.RefreshAsync(Ct);
-
-        Assert.Equal(
-            [(liked, true), (changed, false)],
-            Scorer.Examples.Select(e => (e.PostUri, e.More)).OrderByDescending(e => e.More));
-    }
-
-    [Fact]
-    public async Task Feed_status_says_how_often_the_scoring_agrees_with_the_viewer_without_counting_a_posts_own_mark()
-    {
-        await Follow();
-        var votes = new[] { await Posted("s6-v1", Vote, 1), await Posted("s6-v2", Vote + " today", 2) };
-        var matches = new[] { await Posted("s6-m1", Match, 3), await Posted("s6-m2", Match + " today", 4) };
-        // A post nothing in the topic speaks for, marked less: alone, the scoring has no way to know.
-        var odd = await Posted("s6-odd", "Thousands marched downtown carrying banners on Saturday", 5);
-        await Score();
-        foreach (var vote in votes)
-        {
-            await Signal(vote, "requestMore");
-        }
-        foreach (var match in matches)
-        {
-            await Signal(match, "requestLess");
-        }
-        await Signal(odd, "requestLess");
-
+        var scorer = factory.Services.GetRequiredService<Scorer>();
+        const string vote = "Senators and representatives cast votes on bills after hearings in committees";
+        var agenda = await scorer.SetChannelAsync("agenda", "Agenda", [vote], ["The teams played two games"], 0f, 0.4f, Ct);
+        var tallies = factory.Services.GetRequiredService<Tallies>();
+        tallies.Posted(Events.Reporter, Events.Us(15, 0), true, "news.example.com");
+        factory.Services.GetRequiredService<ListeningStatus>().SentBecause(GateReasons.Publisher);
+        scorer.Ask(new ToScore(Events.PostUri(Events.Reporter, "s1"), Events.Reporter, Events.Us(15, 1), GateReasons.Publisher, agenda.Belongs[0].Text));
+        await scorer.ScoreWaitingAsync(50, TimeSpan.FromSeconds(1), Ct);
         await using var client = await Connect("Social.Read");
-        var status = await Call(client, "feed_status");
 
-        var scoring = status.GetProperty("scoring");
-        Assert.True(scoring.GetProperty("ready").GetBoolean());
-        Assert.Equal("on", scoring.GetProperty("filtering").GetString());
-        Assert.Equal(5, scoring.GetProperty("scored").GetInt64());
-        Assert.Equal(0, scoring.GetProperty("waiting").GetInt64());
-        Assert.Equal(2, scoring.GetProperty("examples").GetProperty("belonging").GetInt32());
-        Assert.Equal(3, scoring.GetProperty("examples").GetProperty("notBelonging").GetInt32());
-        var agreement = scoring.GetProperty("agreement");
-        Assert.Equal(2, agreement.GetProperty("markedMore").GetInt32());
-        Assert.Equal(2, agreement.GetProperty("moreKept").GetInt32());
-        Assert.Equal(3, agreement.GetProperty("markedLess").GetInt32());
-        Assert.Equal(2, agreement.GetProperty("lessLeftOut").GetInt32());
-        Assert.Equal(Topic.Default.More, scoring.GetProperty("topic").GetProperty("belongs").EnumerateArray().Select(l => l.GetString()));
-        Assert.Equal("https://bsky.app/profile/projecteuthyna.com/feed/euthyna-not", status.GetProperty("notFeed").GetProperty("url").GetString());
+        var result = await client.CallToolAsync("listening_status", cancellationToken: Ct);
+
+        Assert.NotEqual(true, result.IsError);
+        var status = result.StructuredContent!.Value;
+        Assert.False(status.GetProperty("reader").GetProperty("enabled").GetBoolean());
+        Assert.Equal(1, status.GetProperty("gate").GetProperty("accounts").GetInt32());
+        Assert.Equal(1, status.GetProperty("gate").GetProperty("fromPublishers").GetInt64());
+        Assert.True(status.GetProperty("scoring").GetProperty("ready").GetBoolean());
+        Assert.Equal((1, 1), (status.GetProperty("scoring").GetProperty("scored").GetInt64(), status.GetProperty("scoring").GetProperty("kept").GetInt64()));
+        var channel = Assert.Single(status.GetProperty("channels").EnumerateArray());
+        Assert.Equal(("agenda", "Agenda"), (channel.GetProperty("key").GetString(), channel.GetProperty("name").GetString()));
+        Assert.Equal(agenda.Belongs[0].Text, channel.GetProperty("belongs")[0].GetString());
+        Assert.Equal(1, channel.GetProperty("doesNotBelong").GetArrayLength());
+        Assert.Equal(0.4, channel.GetProperty("minCloseness").GetDouble());
+        Assert.Equal((1, 0), (channel.GetProperty("posts").GetInt64(), channel.GetProperty("justOutside").GetInt64()));
+        Assert.Equal(0, channel.GetProperty("agreement").GetProperty("markedLess").GetInt32());
+        Assert.Contains("switched off", status.GetProperty("next").GetString());
+        // Nothing of a post is in the answer.
+        Assert.DoesNotContain("s1", status.GetRawText());
     }
 
     [Fact]
-    public async Task Scored_posts_lists_what_would_be_left_out_with_the_examples_each_score_came_from_and_none_of_a_posts_words()
+    public async Task The_tools_that_kept_the_feed_are_gone()
     {
-        await Follow();
-        var vote = await Posted("s7-vote", Vote, 1);
-        var match = await Posted("s7-match", Match, 2);
-        var marked = await Posted("s7-marked", Match + " today", 3);
-        await Score();
-        await Signal(marked, "requestLess");
+        await using var client = await Connect("Social.Read,Social.Posts.Write");
 
-        await using var client = await Connect("Social.Read");
-        var leftOut = await Call(client, "scored_posts");
-        var kept = await Call(client, "scored_posts", new { which = "kept" });
-        var all = await Call(client, "scored_posts", new { which = "all", limit = 2 });
+        var tools = (await client.ListToolsAsync(cancellationToken: Ct)).Select(t => t.Name).ToList();
 
-        var posts = leftOut.GetProperty("posts").EnumerateArray().ToList();
-        Assert.Equal(
-            [$"https://bsky.app/profile/{Events.Rep}/post/s7-marked", $"https://bsky.app/profile/{Events.Rep}/post/s7-match"],
-            posts.Select(p => p.GetProperty("url").GetString()));
-        Assert.All(posts, p => Assert.Equal("left out", p.GetProperty("verdict").GetString()));
-        Assert.Equal("@rep.example.com", posts[1].GetProperty("by").GetString());
-        // The unmarked post is closest to the one the viewer marked, and then to the topic's line about sport.
-        var closest = posts[1].GetProperty("closestNotBelonging").EnumerateArray().ToList();
-        Assert.Equal($"https://bsky.app/profile/{Events.Rep}/post/s7-marked", closest[0].GetProperty("post").GetString());
-        Assert.StartsWith("Sports:", closest[1].GetProperty("topicLine").GetString());
-        // A post's own mark isn't among the examples it is read against.
-        Assert.DoesNotContain(
-            posts[0].GetProperty("closestNotBelonging").EnumerateArray(),
-            n => n.GetProperty("post").GetString()?.EndsWith("s7-marked", StringComparison.Ordinal) == true);
-        Assert.DoesNotContain("played", leftOut.GetRawText());
-        Assert.Equal([$"https://bsky.app/profile/{Events.Rep}/post/s7-vote"], kept.GetProperty("posts").EnumerateArray().Select(p => p.GetProperty("url").GetString()));
-        Assert.Equal(2, all.GetProperty("posts").GetArrayLength());
-        _ = vote;
-
-        var wrong = await CallRaw(client, "scored_posts", new { which = "some" });
-        Assert.True(wrong.IsError);
-    }
-
-    [Fact]
-    public async Task A_members_posts_are_always_in_whatever_they_score_and_their_marks_still_teach_the_scoring()
-    {
-        await using var client = await Connect();
-        var added = await Call(client, "add_to_follow_list", new { accounts = new[] { "@rep.example.com" }, kind = "Member" });
-        var match = await Posted("s9-match", Match, 1);
-        await Score();
-
-        Assert.Equal("member", added.GetProperty("accounts")[0].GetProperty("kind").GetString());
-        Assert.False(added.GetProperty("accounts")[0].GetProperty("scored").GetBoolean());
-        Assert.True((await Store.ScoresAsync([match], Ct)).Single().Score < 0);
-        Assert.Empty(await Skeleton(NotFeed));
-        Assert.Equal([match], await Skeleton(OurFeed));
-        var listed = await Call(client, "scored_posts", new { which = "all" });
-        Assert.Equal("always in", listed.GetProperty("posts")[0].GetProperty("verdict").GetString());
-        Assert.Equal(0, (await Call(client, "feed_status")).GetProperty("scoring").GetProperty("wouldLeaveOut").GetInt64());
-
-        // A mark on a member's post is an example like any other.
-        await Signal(match, "requestLess");
-        await Scorer.RefreshAsync(Ct);
-        Assert.Equal([(match, false)], Scorer.Examples.Select(e => (e.PostUri, e.More)));
-
-        var set = await Call(client, "set_account_kind", new { accounts = new[] { "rep.example.com", "@nobody.example.com" }, kind = "news" });
-        Assert.Equal(["@rep.example.com"], set.GetProperty("accounts").EnumerateArray().Select(a => a.GetProperty("handle").GetString()));
-        Assert.True(set.GetProperty("accounts")[0].GetProperty("scored").GetBoolean());
-        Assert.Equal(["nobody.example.com"], set.GetProperty("notFound").EnumerateArray().Select(a => a.GetString()));
-        Assert.Equal([match], await Skeleton(NotFeed));
-        var list = await Call(client, "follow_list");
-        Assert.Equal(1, list.GetProperty("byKind").GetProperty("news").GetInt32());
-
-        var wrong = await CallRaw(client, "set_account_kind", new { accounts = new[] { "rep.example.com" }, kind = "senator" });
-        Assert.True(wrong.IsError);
-        Assert.Contains("organisation", Said(wrong));
-    }
-
-    [Fact]
-    public async Task Setting_the_topic_scores_the_posts_again_and_is_kept()
-    {
-        await Follow();
-        var match = await Posted("s8-match", Match, 1);
-        await Score();
-        Assert.True((await Store.ScoresAsync([match], Ct)).Single().Score < 0);
-
-        await using var client = await Connect();
-        var set = await Call(client, "set_feed_topic", new
-        {
-            belongs = new[] { " Games the teams and players played, and their scores. ", "" },
-            doesNotBelong = new[] { "Bills, votes and hearings." },
-            line = 0.05,
-        });
-        Assert.True(Scorer.Rescoring);
-        while (await Scorer.RescoreSomeAsync(Ct))
-        {
-        }
-
-        Assert.Equal(["Games the teams and players played, and their scores."], set.GetProperty("topic").GetProperty("belongs").EnumerateArray().Select(l => l.GetString()));
-        Assert.Equal(0.05, set.GetProperty("line").GetDouble());
-        Assert.True((await Store.ScoresAsync([match], Ct)).Single().Score > 0.05f);
-        // Read back from where it is kept, as after a restart.
-        await Scorer.RefreshAsync(Ct);
-        Assert.Equal(0.05f, Scorer.Line);
-        Assert.Equal(["Bills, votes and hearings."], Scorer.Topic!.Less.Select(l => l.Text));
-    }
-
-    [Fact]
-    public async Task A_topic_needs_sentences_on_both_sides_and_a_line_between_minus_one_and_one_and_a_reader_cant_set_it()
-    {
-        await using var client = await Connect();
-        await using var reader = await Connect("Social.Read");
-
-        var none = await CallRaw(client, "set_feed_topic", new { belongs = Array.Empty<string>(), doesNotBelong = new[] { "Sports." } });
-        var far = await CallRaw(client, "set_feed_topic", new { belongs = new[] { "Congress." }, doesNotBelong = new[] { "Sports." }, line = 2 });
-
-        Assert.True(none.IsError);
-        Assert.Contains("1 to 12", Said(none));
-        Assert.True(far.IsError);
-        Assert.DoesNotContain((await reader.ListToolsAsync(cancellationToken: Ct)).Select(t => t.Name), n => n == "set_feed_topic");
-        Assert.Contains((await reader.ListToolsAsync(cancellationToken: Ct)).Select(t => t.Name), n => n == "scored_posts");
-    }
-
-    [Fact]
-    public async Task Euthyna_Not_is_published_as_its_own_record_beside_the_feed()
-    {
-        await using var client = await Connect();
-
-        var published = await Call(client, "publish_feed", new { name = "Euthyna Not", description = "Made up for a test.", feed = "not" });
-
-        Assert.Equal("https://bsky.app/profile/projecteuthyna.com/feed/euthyna-not", published.GetProperty("url").GetString());
-        Assert.Equal(NotFeed, published.GetProperty("uri").GetString());
-        var record = shared.World.BlueskyPut[("app.bsky.feed.generator", "euthyna-not")];
-        Assert.Equal("Euthyna Not", record["displayName"]!.GetValue<string>());
-        Assert.True(record["acceptsInteractions"]!.GetValue<bool>());
-        var status = await Call(client, "feed_status");
-        Assert.True(status.GetProperty("notFeed").GetProperty("published").GetBoolean());
-        Assert.Equal("Euthyna Not", status.GetProperty("notFeed").GetProperty("name").GetString());
-
-        var wrong = await CallRaw(client, "publish_feed", new { name = "Euthyna", description = "Made up for a test.", feed = "other" });
-        Assert.True(wrong.IsError);
+        Assert.Contains("listening_status", tools);
+        Assert.DoesNotContain(tools, t => t.Contains("feed") || t.Contains("follow_list") || t is "scored_posts" or "set_account_kind");
     }
 }
 
-/// <summary>A copy of the service with no embedding model, as on a laptop.</summary>
+/// <summary>Taking the feeds that were here off our Bluesky account.</summary>
+public sealed class RetiredFeedsTests(McpEndpointTests.Factory factory) : IClassFixture<McpEndpointTests.Factory>
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private RetiredFeeds Service(bool enabled, params string[] keys) => new(
+        factory.Services.GetRequiredService<Social.Posting.Platforms.Bluesky>(),
+        Options.Create(new ListeningOptions { Enabled = enabled, RetiredFeeds = keys }),
+        factory.Services.GetRequiredService<IOptions<Social.Posting.PostingOptions>>(),
+        NullLogger<RetiredFeeds>.Instance);
+
+    [Fact]
+    public async Task Each_retired_feeds_record_is_deleted_from_our_account_at_start_and_nothing_else()
+    {
+        factory.World.BlueskyDeleted.Clear();
+        using var service = Service(enabled: true, "euthyna", "euthyna-not");
+
+        await service.StartAsync(Ct);
+        await service.ExecuteTask!.WaitAsync(Ct);
+
+        Assert.Equal(
+            [("did:plc:7zuwz6y53rxw5g3bm7qo4sgt", "app.bsky.feed.generator", "euthyna"), ("did:plc:7zuwz6y53rxw5g3bm7qo4sgt", "app.bsky.feed.generator", "euthyna-not")],
+            factory.World.BlueskyDeleted);
+    }
+
+    [Fact]
+    public async Task Nothing_is_deleted_where_listening_is_off_or_no_feed_is_named()
+    {
+        factory.World.BlueskyDeleted.Clear();
+        using var off = Service(enabled: false, "euthyna");
+        using var none = Service(enabled: true);
+
+        await off.StartAsync(Ct);
+        await none.StartAsync(Ct);
+        await Task.WhenAll(off.ExecuteTask!, none.ExecuteTask!).WaitAsync(Ct);
+
+        Assert.Empty(factory.World.BlueskyDeleted);
+    }
+}
+
 public sealed class ScoringWithoutAModelTests(McpEndpointTests.Factory factory) : IClassFixture<McpEndpointTests.Factory>
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task Nothing_is_scored_and_the_tools_say_so()
+    public async Task Nothing_is_scored_no_channel_is_made_and_the_tool_says_so()
     {
         var http = factory.CreateClient();
-        http.DefaultRequestHeaders.Add("X-Test-Roles", "Social.Read,Social.Posts.Write");
+        http.DefaultRequestHeaders.Add("X-Test-Roles", "Social.Read");
         await using var client = await McpClient.CreateAsync(
             new HttpClientTransport(new HttpClientTransportOptions { Endpoint = new Uri(http.BaseAddress!, "/mcp") }, http, ownsHttpClient: true),
             cancellationToken: Ct);
 
-        var status = await client.CallToolAsync("feed_status", cancellationToken: Ct);
-        var scored = await client.CallToolAsync("scored_posts", cancellationToken: Ct);
-        var topic = await client.CallToolAsync(
-            "set_feed_topic", new Dictionary<string, object?> { ["belongs"] = new[] { "Congress." }, ["doesNotBelong"] = new[] { "Sports." } },
-            cancellationToken: Ct);
+        var status = (await client.CallToolAsync("listening_status", cancellationToken: Ct)).StructuredContent!.Value;
 
-        Assert.False(status.StructuredContent!.Value.GetProperty("scoring").GetProperty("ready").GetBoolean());
-        Assert.True(scored.IsError);
-        Assert.True(topic.IsError);
-        Assert.Contains("no embedding model", string.Concat(topic.Content.OfType<TextContentBlock>().Select(c => c.Text)));
+        Assert.False(status.GetProperty("scoring").GetProperty("ready").GetBoolean());
+        Assert.Empty(status.GetProperty("channels").EnumerateArray());
+        Assert.False(factory.Services.GetRequiredService<Scorer>().Ask(new ToScore("at://did:plc:a/app.bsky.feed.post/k", "did:plc:a", 1, GateReasons.Draw, "Words")));
     }
 }

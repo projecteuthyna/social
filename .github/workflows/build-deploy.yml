@@ -115,8 +115,6 @@ jobs:
       POSTING_SECRET_BLUESKY: ${{ vars.POSTING_SECRET_BLUESKY }}
       POSTING_SECRET_FACEBOOK: ${{ vars.POSTING_SECRET_FACEBOOK }}
       POSTING_SECRET_THREADS: ${{ vars.POSTING_SECRET_THREADS }}
-      # The Bluesky accounts the Euthyna Feed shows its posts to.
-      FEED_VIEWERS: ${{ vars.FEED_VIEWERS }}
     steps:
       - uses: azure/login@v2
         with:
@@ -134,8 +132,7 @@ jobs:
           if [ -n "$POSTING_SECRET_BLUESKY" ]; then settings+=("Posting__Accounts__bluesky__Secret=$POSTING_SECRET_BLUESKY"); fi
           if [ -n "$POSTING_SECRET_FACEBOOK" ]; then settings+=("Posting__Accounts__facebook__Secret=$POSTING_SECRET_FACEBOOK"); fi
           if [ -n "$POSTING_SECRET_THREADS" ]; then settings+=("Posting__Accounts__threads__Secret=$POSTING_SECRET_THREADS"); fi
-          if [ -n "$FEED_VIEWERS" ]; then settings+=("Listening__FeedViewers=$FEED_VIEWERS"); fi
-          echo "Settings given: ${#settings[@]} of 5"
+          echo "Settings given: ${#settings[@]} of 4"
           az containerapp update -n "$APP" -g "$RG" \
             --image "$IMAGE:$GITHUB_SHA" \
             --min-replicas 1 --max-replicas 1 \

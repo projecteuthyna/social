@@ -13,7 +13,7 @@ It introduces itself as **Euthyna Social**, beside the **Euthyna Newsroom**:
 |---|---|
 | Name | `euthyna-social` |
 | Title, shown to people | `Euthyna Social` |
-| Description | Project Euthyna's social media platform: the bills to commission stories from, the images that go out with a story or a post, posting to our social accounts, the Euthyna Feed, and the social accounts we hold for legislators. |
+| Description | Project Euthyna's social media platform: the bills to commission stories from, the images that go out with a story or a post, posting to our social accounts, listening to Bluesky, and the social accounts we hold for legislators. |
 | Website | `https://projecteuthyna.com/` |
 | Icon | the site's `favicon.svg` |
 | Version | the commit it was built from |
@@ -29,8 +29,8 @@ The server sends agents a short orientation when they connect: what it's for,
 that its tools return facts with their sources, how its results feed the
 Newsroom, how an image is made, shown and used, and how posting works: to
 look at the outbox first, to check a post before asking for it, and that a
-request that is waiting is not posted; what the follow list is and that
-publishing the feed is public; and that checking a member's account is the
+request that is waiting is not posted; what a channel is and how the
+service fills one; and that checking a member's account is the
 agent's work, and how an account in doubt is kept. It's in
 `src/Social/Mcp/ServerIdentity.cs`, and
 changes with the tools: each tool's own description says what it returns, and
@@ -52,9 +52,9 @@ cover.
 
 | Role | Tools |
 |---|---|
-| `Social.Read` | The tools that read: `bills_that_moved`, and `our_accounts`, `our_outbox`, `our_posts` and `check_post`, and `follow_list`, `feed_status` and `scored_posts`, and `member_socials`. |
+| `Social.Read` | The tools that read: `bills_that_moved`, and `our_accounts`, `our_outbox`, `our_posts` and `check_post`, and `listening_status`, and `member_socials`. See [listening.md](listening.md). |
 | `Social.Images.Write` | The tools that make images and set a story's card. See [images.md](images.md). |
-| `Social.Posts.Write` | The tools that act on our social accounts: `post`, `repost`, `like`, `follow` and `withdraw`, and `check_post`. See [posting.md](posting.md). And the tools that change the follow list, publish the feeds and say what the feed is for: `add_to_follow_list`, `set_account_kind`, `remove_from_follow_list`, `publish_feed` and `set_feed_topic`. See [listening.md](listening.md). |
+| `Social.Posts.Write` | The tools that act on our social accounts: `post`, `repost`, `like`, `follow` and `withdraw`, and `check_post`. See [posting.md](posting.md). |
 | `Social.Members.Write` | The tools that change the social accounts we hold for legislators, which their pages on the site draw from: `add_member_social`, `update_member_social` and `remove_member_social`. See [members-accounts.md](members-accounts.md). |
 
 - No token: 401, pointing to `/.well-known/oauth-protected-resource/mcp`,

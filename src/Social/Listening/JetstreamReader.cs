@@ -5,24 +5,24 @@ using Microsoft.Extensions.Options;
 namespace Social.Listening;
 
 /// <summary>
-/// Reads Bluesky's Jetstream: every post and repost, made or deleted. It
-/// keeps its place in the stream in the database, and moves it on only when
-/// the archive has written everything up to there, so a restart resumes
-/// without a gap. When storage won't take the archive, it stops reading,
-/// drops what it holds and later reads it again from that place, rather than
-/// hold more in memory or let posts go by.
+/// Reads Bluesky's Jetstream: every new post and repost. It keeps its place
+/// in the stream in the database, and moves it on only when the archive has
+/// written everything up to there, the posts sent for scoring have been
+/// scored, and the tallies have been saved, so a restart resumes without a
+/// gap and counts nothing twice. When storage won't take the archive, it
+/// stops reading, drops what it holds and later reads it again from that
+/// place, rather than hold more in memory or let posts go by.
 /// </summary>
 public sealed class JetstreamReader(
-    Listener listener, ArchiveWriter archive, IListeningStore store, ListeningStatus status,
+    Listener listener, ArchiveWriter archive, Tallies tallies, Scorer scorer, IListeningStore store, ListeningStatus status,
     IOptions<ListeningOptions> options, TimeProvider time, ILogger<JetstreamReader> logger) : BackgroundService
 {
     private static readonly TimeSpan[] Waits =
         [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
     private static readonly TimeSpan Chores = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan TrimEvery = TimeSpan.FromHours(1);
+    private static readonly TimeSpan ScoringLimit = TimeSpan.FromSeconds(30);
 
     private long? cursorUs;
-    private DateTimeOffset nextFollows, nextTrim;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -41,9 +41,10 @@ public sealed class JetstreamReader(
                 if (!prepared)
                 {
                     await store.PrepareAsync(stoppingToken);
-                    await listener.RefreshAsync(stoppingToken, first: true);
+                    var (saved, sinceUs, throughUs) = await store.TalliesAsync(stoppingToken);
+                    tallies.Load(saved, sinceUs, throughUs);
                     cursorUs = await store.CursorAsync(stoppingToken);
-                    listener.ArchivedThroughUs = cursorUs ?? 0;
+                    logger.LogInformation("Holding the tallies of {Accounts} accounts", tallies.Count);
                     prepared = true;
                 }
                 // Whatever is still held is written before more is read. If it
@@ -64,6 +65,9 @@ public sealed class JetstreamReader(
                 {
                     from = place - (long)options.Value.HostChangeRewind.TotalMicroseconds;
                 }
+                // What was written and counted before now is what the stream may repeat.
+                listener.ArchivedThroughUs = cursorUs ?? 0;
+                listener.CountedThroughUs = tallies.ThroughUs;
                 using var socket = new ClientWebSocket();
                 socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
                 var address = new Uri(
@@ -134,7 +138,7 @@ public sealed class JetstreamReader(
             }
             if (part.MessageType == WebSocketMessageType.Text)
             {
-                await listener.HandleAsync(message.WrittenMemory, stoppingToken);
+                listener.Handle(message.WrittenMemory);
             }
             if (time.GetUtcNow() >= nextChores || archive.HasClosedFiles)
             {
@@ -144,10 +148,12 @@ public sealed class JetstreamReader(
         }
     }
 
-    /// <summary>Writes the archive's closed files, moves the cursor on, and keeps the follow list and the feed current.</summary>
+    /// <summary>
+    /// Writes the archive's closed files. With each, waits for the posts sent
+    /// for scoring, saves the tallies, and only then moves the cursor on.
+    /// </summary>
     private async Task DoChoresAsync(CancellationToken cancellationToken, bool closeOpenFile)
     {
-        var now = time.GetUtcNow();
         if (closeOpenFile)
         {
             archive.Close();
@@ -163,20 +169,27 @@ public sealed class JetstreamReader(
             foreach (var file in written)
             {
                 status.Wrote(file);
+                await scorer.DrainAsync(ScoringLimit, time, cancellationToken);
+                await SaveTalliesAsync(cancellationToken);
                 cursorUs = file.ThroughUs;
-                listener.ArchivedThroughUs = file.ThroughUs;
                 await store.SaveCursorAsync(file.ThroughUs, cancellationToken);
             }
         }
-        if (now >= nextFollows)
+    }
+
+    /// <summary>Saves the tallies that changed since the last save, with the last event they count.</summary>
+    private async Task SaveTalliesAsync(CancellationToken cancellationToken)
+    {
+        var through = tallies.ThroughUs;
+        var changes = tallies.TakeChanges(Math.Max(through, status.LastEventUs));
+        try
         {
-            await listener.RefreshAsync(cancellationToken);
-            nextFollows = now + options.Value.FollowsRefresh;
+            await store.SaveTalliesAsync(changes, tallies.SinceUs, through, cancellationToken);
         }
-        if (now >= nextTrim)
+        catch
         {
-            await store.TrimAsync((now - options.Value.FeedWindow).ToUnixTimeMilliseconds() * 1000, cancellationToken);
-            nextTrim = now + TrimEvery;
+            tallies.PutBack(changes);
+            throw;
         }
     }
 

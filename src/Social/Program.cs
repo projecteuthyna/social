@@ -128,16 +128,11 @@ builder.Services.AddHostedService<Sender>();
 
 // Listening. One reader takes every post from Bluesky's Jetstream. The ones
 // tagged English, or with no language tag, go to the archive in blob
-// storage, written as the managed identity;
-// the posts of the accounts on our follow list go on the Euthyna Feed, which
-// Bluesky reads from this service.
+// storage, written as the managed identity, and are counted in their authors'
+// tallies. The tallies say whose posts are worth scoring; an embedding model
+// in the process scores those against each channel, and the ones that come
+// near a channel are kept, as pointers, for the Social Desk.
 builder.Services.Configure<ListeningOptions>(builder.Configuration.GetSection("Listening"));
-builder.Services.AddHttpContextAccessor();
-builder.Services.AddHttpClient(DidKeys.HttpClient, http =>
-{
-    http.Timeout = TimeSpan.FromSeconds(10);
-    http.DefaultRequestHeaders.UserAgent.ParseAdd($"euthyna-social/{version} (+https://projecteuthyna.com)");
-});
 builder.Services.AddSingleton<IListeningStore>(services =>
     services.GetRequiredService<SocialDatabase>().Source is { } source ? new PostgresListeningStore(source) : new InMemoryListeningStore());
 builder.Services.AddSingleton<IArchiveStore>(services =>
@@ -149,15 +144,12 @@ builder.Services.AddSingleton<IArchiveStore>(services =>
     });
 builder.Services.AddSingleton<ArchiveWriter>();
 builder.Services.AddSingleton<ListeningStatus>();
-builder.Services.AddSingleton<Listener>();
-builder.Services.AddSingleton<IDidKeys, DidKeys>();
-builder.Services.AddSingleton<FeedViewers>();
-builder.Services.AddSingleton<Feed>();
-// Scoring: an embedding model in the process reads each post on the feed and
-// says whether it is like what the feed is for. Nothing is filtered by it yet.
+builder.Services.AddSingleton<Tallies>();
 builder.Services.AddSingleton<IEmbedder, OnnxEmbedder>();
 builder.Services.AddSingleton<Scorer>();
+builder.Services.AddSingleton<Listener>();
 builder.Services.AddHostedService<ScoringWorker>();
+builder.Services.AddHostedService<RetiredFeeds>();
 builder.Services.AddHostedService<JetstreamReader>();
 
 // The MCP server: stateless, so any request can go to any replica.
@@ -178,7 +170,6 @@ builder.Services
     .WithTools<CheckTools>()
     .WithTools<PostingTools>()
     .WithTools<ListeningReadTools>()
-    .WithTools<ListeningWriteTools>()
     .WithTools<MemberSocialsReadTools>()
     .WithTools<MemberSocialsWriteTools>()
     // The image tools' arguments are described by the API's own guidance.
@@ -217,7 +208,6 @@ app.MapGet("/", () => new
     desk = "/desk/",
 });
 app.MapGet("/healthz", () => new { status = "ok", version });
-app.MapFeed();
 app.MapMcpSignIn(app.Services.GetRequiredService<McpAccessOptions>());
 app.MapDeskPages(app.Services.GetRequiredService<McpAccessOptions>(), version);
 app.MapDeskApi();

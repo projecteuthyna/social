@@ -1,39 +1,40 @@
-// What the page asks the service for: the feed's posts as pointers with their
-// scores and marks, why a post scored as it did, marking, and the follow list.
+// What the page asks the service for: the channels and their definitions, a
+// channel's posts as pointers with their scores and marks, why a post scored
+// as it did, marking, and what the service has counted of an account.
 import { type Config, signOut, token } from './signin';
 
-export type View = 'euthyna' | 'not' | 'borderline';
+export type View = 'in' | 'outside';
 export type Mark = 'more' | 'less' | null;
 
-export type Entry = {
-  post: string;
-  by: { did: string; handle: string | null; name: string | null; kind: string };
-  repost: string | null;
-  at: string;
-  score: number | null;
-  verdict: 'kept' | 'left out' | 'always kept' | 'waiting' | 'nothing to score';
-  mark: Mark;
-};
+/** Why a post was scored at all: what its author's counts say, or the random draw. */
+export type Gate = 'publisher' | 'attention' | 'draw';
+
+export type Entry = { post: string; by: string; at: string; why: Gate; score: number; closeness: number; mark: Mark };
 
 export type Agreement = { markedLess: number; lessLeftOut: number; markedMore: number; moreKept: number };
 export type Count = { all: number; unmarked: number };
 
-export type FeedPage = {
-  posts: Entry[];
-  cursor: string | null;
-  line: number;
-  margin: number;
-  scoring: boolean;
-  counts: Record<View, Count>;
-  agreement: Agreement;
+export type Channel = {
+  key: string; name: string; belongs: string[]; doesNotBelong: string[]; line: number; minCloseness: number;
+  posts: number; justOutside: number; agreement: Agreement; rescoring: boolean;
 };
 
-export type Near = { post: string | null; topicLine: string | null; similarity: number; markedAt: string | null };
-export type Why = { scored: boolean; score?: number | null; now?: number; line: number; belongs: Near[]; doesNotBelong: Near[] };
+export type Channels = { scoring: boolean; margin: number; channels: Channel[] };
 
-export type Listed = {
-  followed: boolean; did: string | null; handle: string | null; name: string | null; kind: string | null; addedAt: string | null;
-  kinds: string[];
+export type Definition = { name: string; belongs: string[]; doesNotBelong: string[]; line: number; minCloseness: number };
+
+export type PostsPage = { posts: Entry[]; cursor: string | null; counts: Record<View, Count>; agreement: Agreement; rescoring: boolean };
+
+export type Near = { post: string | null; sentence: string | null; similarity: number; markedAt: string | null };
+export type Why = {
+  scored: boolean; why?: Gate | null; score?: number | null; now?: number; closeness?: number; line: number; minCloseness: number;
+  belongs: Near[]; doesNotBelong: Near[];
+};
+
+export type Counted = {
+  counted: boolean; countingSince: string | null; halfLifeDays: number; drawOneIn: number;
+  why?: Gate | null; posts?: number; originals?: number; linked?: number; site?: string | null; oneSite?: number; responsesADay?: number;
+  needs?: { posts: number; originals: number; links: number; oneSite: number; responsesADay: number };
 };
 
 export type LinkCard = { url: string; title: string; description: string; image: string | null };
@@ -76,19 +77,20 @@ export class Service {
 
   me = () => this.json<{ name: string | null; canChange: boolean }>('me');
 
-  feed = (view: View, unmarked: boolean, cursor?: string | null) =>
-    this.json<FeedPage>('feed?' + new URLSearchParams({ view, unmarked: String(unmarked), ...(cursor ? { cursor } : {}) }));
+  channels = () => this.json<Channels>('channels');
 
-  why = (post: string) => this.json<Why>('why?' + new URLSearchParams({ post }));
+  setChannel = (channel: string, to: Definition) =>
+    this.json<Channel>('channel', { method: 'PUT', body: JSON.stringify({ channel, ...to }) });
 
-  mark = (post: string, mark: Mark) =>
-    this.json<{ post: string; mark: Mark; agreement: Agreement }>('marks', { method: 'POST', body: JSON.stringify({ post, mark: mark ?? 'none' }) });
+  posts = (channel: string, view: View, unmarked: boolean, cursor?: string | null) =>
+    this.json<PostsPage>('posts?' + new URLSearchParams({ channel, view, unmarked: String(unmarked), ...(cursor ? { cursor } : {}) }));
 
-  account = (did: string) => this.json<Listed>('account?' + new URLSearchParams({ did }));
+  why = (channel: string, post: string) => this.json<Why>('why?' + new URLSearchParams({ channel, post }));
 
-  follow = (did: string, kind?: string) => this.json<Listed>('follows', { method: 'PUT', body: JSON.stringify({ did, kind }) });
+  mark = (channel: string, post: string, mark: Mark) =>
+    this.json<{ post: string; mark: Mark; agreement: Agreement }>('marks', { method: 'POST', body: JSON.stringify({ channel, post, mark: mark ?? 'none' }) });
 
-  unfollow = (did: string) => this.json<Listed>('follows?' + new URLSearchParams({ did }), { method: 'DELETE' });
+  account = (did: string) => this.json<Counted>('account?' + new URLSearchParams({ did }));
 
   linkCard = (url: string) => this.json<LinkCard>('link-card?' + new URLSearchParams({ url }));
 
