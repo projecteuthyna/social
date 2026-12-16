@@ -126,8 +126,9 @@ builder.Services.AddSingleton<IOutboxStore>(services =>
 builder.Services.AddSingleton<Outbox>();
 builder.Services.AddHostedService<Sender>();
 
-// Listening. One reader takes every post from Bluesky's Jetstream. All of
-// them go to the archive in blob storage, written as the managed identity;
+// Listening. One reader takes every post from Bluesky's Jetstream. The ones
+// tagged English, or with no language tag, go to the archive in blob
+// storage, written as the managed identity;
 // the posts of the accounts on our follow list go on the Euthyna Feed, which
 // Bluesky reads from this service.
 builder.Services.Configure<ListeningOptions>(builder.Configuration.GetSection("Listening"));
