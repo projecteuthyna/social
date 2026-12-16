@@ -15,7 +15,8 @@ public static class Events
     public const string Reporter = "did:plc:reporter";
     public const string Stranger = "did:plc:stranger";
 
-    public static byte[] Post(string did, string rkey, long us, string? replyTo = null)
+    /// <param name="langs">The post's language tags. Null for a post with none.</param>
+    public static byte[] Post(string did, string rkey, long us, string? replyTo = null, string[]? langs = null)
     {
         var record = new JsonObject
         {
@@ -23,6 +24,10 @@ public static class Events
             ["createdAt"] = "2026-12-12T15:00:00.000Z",
             ["text"] = "A made-up post.",
         };
+        if (langs is not null)
+        {
+            record["langs"] = new JsonArray([.. langs.Select(l => (JsonNode)l)]);
+        }
         if (replyTo is not null)
         {
             record["reply"] = new JsonObject
@@ -108,6 +113,31 @@ public sealed class StreamEventTests
 
         Assert.True(StreamEvent.TryRead(Events.Repost(Events.Rep, "r1", 12, Events.PostUri(Events.Stranger, "x")), out var repost));
         Assert.Equal(Events.PostUri(Events.Stranger, "x"), repost.Subject);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(new string[0], true)]
+    [InlineData(new[] { "en" }, true)]
+    [InlineData(new[] { "en-US" }, true)]
+    [InlineData(new[] { "EN-gb" }, true)]
+    [InlineData(new[] { "ja", "en" }, true)]
+    [InlineData(new[] { "" }, true)]
+    [InlineData(new[] { "ja" }, false)]
+    [InlineData(new[] { "es", "pt-BR" }, false)]
+    [InlineData(new[] { "eo" }, false)]
+    [InlineData(new[] { "enm" }, false)]
+    public void A_post_is_for_the_archive_when_it_is_tagged_English_or_has_no_language_tag(string[]? langs, bool forArchive)
+    {
+        Assert.True(StreamEvent.TryRead(Events.Post(Events.Rep, "p1", 10, langs: langs), out var post));
+        Assert.Equal(forArchive, post.ForArchive);
+    }
+
+    [Fact]
+    public void A_repost_is_never_for_the_archive()
+    {
+        Assert.True(StreamEvent.TryRead(Events.Repost(Events.Rep, "r1", 12, Events.PostUri(Events.Stranger, "x")), out var repost));
+        Assert.False(repost.ForArchive);
     }
 
     [Theory]
@@ -242,7 +272,7 @@ public sealed class ListenerTests
         [.. (await store.PageAsync(100, null, null, Ct)).Select(e => e.PostUri)];
 
     [Fact]
-    public async Task Every_post_goes_to_the_archive_and_only_followed_accounts_posts_go_on_the_feed()
+    public async Task Any_accounts_post_goes_to_the_archive_and_only_followed_accounts_posts_go_on_the_feed()
     {
         await Follow(Events.Rep);
 
@@ -253,6 +283,21 @@ public sealed class ListenerTests
 
         Assert.Equal(2, Assert.Single(await writer.WriteClosedAsync(Ct)).Posts);
         Assert.Equal([Events.PostUri(Events.Rep, "p1")], await OnFeed());
+    }
+
+    [Fact]
+    public async Task A_post_tagged_only_with_other_languages_stays_out_of_the_archive_and_still_goes_on_the_feed()
+    {
+        await Follow(Events.Rep);
+
+        await listener.HandleAsync(Events.Post(Events.Stranger, "english", Events.Us(15, 1), langs: ["en"]), Ct);
+        await listener.HandleAsync(Events.Post(Events.Stranger, "untagged", Events.Us(15, 2)), Ct);
+        await listener.HandleAsync(Events.Post(Events.Stranger, "japanese", Events.Us(15, 3), langs: ["ja"]), Ct);
+        await listener.HandleAsync(Events.Post(Events.Rep, "spanish", Events.Us(15, 4), langs: ["es"]), Ct);
+        writer.Close();
+
+        Assert.Equal(2, Assert.Single(await writer.WriteClosedAsync(Ct)).Posts);
+        Assert.Equal([Events.PostUri(Events.Rep, "spanish")], await OnFeed());
     }
 
     [Fact]

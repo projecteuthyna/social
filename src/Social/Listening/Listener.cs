@@ -38,8 +38,10 @@ public sealed class ListeningStatus
 }
 
 /// <summary>
-/// Decides what each event from the stream means for us. Every post goes to
-/// the archive. A post goes on the feed when its author is on the follow list
+/// Decides what each event from the stream means for us. A post tagged
+/// English, or with no language tag, goes to the archive, and a post tagged
+/// only with other languages doesn't. A post goes on the feed, whatever its
+/// language, when its author is on the follow list
 /// and it isn't a reply, or is a reply to the author's own post or to another
 /// account on the list. A repost by an account on the list puts the reposted
 /// post on the feed. Deleting a post, or undoing a repost, takes it off.
@@ -77,7 +79,7 @@ public sealed class Listener(IListeningStore store, ArchiveWriter archive, Liste
         }
         var newPost = read is { Collection: StreamEvent.Post, Operation: StreamEvent.Create };
         status.Saw(read.TimeUs, newPost);
-        if (newPost && read.TimeUs > ArchivedThroughUs)
+        if (newPost && read.ForArchive && read.TimeUs > ArchivedThroughUs)
         {
             archive.Add(json.Span, read.TimeUs);
         }

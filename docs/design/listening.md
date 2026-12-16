@@ -6,9 +6,9 @@
 
 Three things, all built from one reading of Bluesky's public stream of posts:
 
-- **An archive of every public post**, kept for seven days, so a question
-  nobody had thought of when a post was written can still be answered from
-  it.
+- **An archive of the public posts in English**, kept for seven days, so a
+  question nobody had thought of when a post was written can still be
+  answered from it.
 - **The Euthyna Feed**, a real Bluesky feed, opened in the Bluesky app like
   any other, that shows the posts of the accounts on a follow list we keep.
 
@@ -41,13 +41,14 @@ That is about 60 posts a second.
 - **A repeated event does no harm.** A post replayed after a resume is not
   archived twice, and a post is on the feed once.
 
-One replica reads the stream. Two would both archive everything.
+One replica reads the stream. Two would both write the archive.
 
 ## The archive
 
-Every new post goes to the archive exactly as Jetstream sent it: one event to
-a line, the lines gathered into gzip files, in the `jetstream` container of
-the storage account.
+A new post goes to the archive when [its language tags](#which-posts-are-kept)
+say English or it has none, exactly as Jetstream sent it: one event to a
+line, the lines gathered into gzip files, in the `jetstream` container of the
+storage account.
 
 ```
 posts/2026/12/12/15/1797087660000000.jsonl.gz
@@ -57,7 +58,7 @@ posts/2026/12/12/15/1797087660000000.jsonl.gz
 - A file is closed and written every five minutes, sooner if it reaches
   32 MB uncompressed, and always when the hour changes, so a file holds posts
   from one hour only.
-- A day is about 5 GB of JSON and about 1.5 GB as stored. The files are
+- A day is about 2.5 million posts and about 0.7 GB as stored. The files are
   compressed because a question is answered by scanning them, and a smaller
   file is read faster.
 - The reader's place in the stream moves forward only when a file has been
@@ -66,6 +67,43 @@ posts/2026/12/12/15/1797087660000000.jsonl.gz
   if storage stays down longer than Jetstream replays.
 - Storage deletes each file seven days after it was written. The service
   never deletes one.
+
+### Which posts are kept
+
+A post carries the languages its author's app declared for it, in `langs`.
+The archive keeps a post when:
+
+- **one of its tags is English**: `en`, or a variant such as `en-US`,
+  whatever else it is tagged with; or
+- **it has no tag**: no `langs`, or an empty one.
+
+A post tagged only with other languages is not archived. This is fixed in
+the code, not a setting. It decides the archive only: a followed account's
+post goes on the feed and is scored whatever its language.
+
+The tag is a declaration, not a reading of the words, so the archive holds
+some posts that aren't English and lacks some that are.
+
+Posts with no tag are kept because of what they are. In the archive's posts
+of 2026-12-15, 3.45 million of them:
+
+| | Share of posts |
+|---|---|
+| Tagged English | 58% |
+| Tagged only with other languages | 28% |
+| No tag | 14% |
+
+- The untagged posts came from 44,000 of the day's 573,000 accounts, and a
+  thousand of those made half of them. Nine in ten came from accounts that
+  tagged nothing all day: these are posting tools, not people using the app.
+- Over half carried a link, against under a fifth of the posts tagged
+  English, and few were replies.
+- By a language detector run over a sample, about two thirds of the untagged
+  posts with enough words to judge were English. They were about a quarter
+  of the day's English posts carrying a link.
+
+So leaving them out would lose much of what publishers post. About half of
+them are not English or have no words, and whether to keep them is open.
 
 Only new posts are archived. Edits, deletions, reposts and likes are not, so
 a post its author deleted stays in the archive until its file ages out. The

@@ -10,8 +10,9 @@ namespace Social.Listening;
 /// <param name="TimeUs">Jetstream's time for the event, in microseconds. It is also the cursor.</param>
 /// <param name="ReplyParent">For a post that is a reply, the address of the post it answers.</param>
 /// <param name="Subject">For a repost, the address of the post reposted.</param>
+/// <param name="ForArchive">For a new post, whether the archive keeps it: it is tagged English, or has no language tag.</param>
 public readonly record struct StreamEvent(
-    string Did, long TimeUs, string Collection, string Operation, string Rkey, string? ReplyParent, string? Subject)
+    string Did, long TimeUs, string Collection, string Operation, string Rkey, string? ReplyParent, string? Subject, bool ForArchive)
 {
     public const string Post = "app.bsky.feed.post";
     public const string Repost = "app.bsky.feed.repost";
@@ -56,6 +57,7 @@ public readonly record struct StreamEvent(
                 return false;
             }
             string? parent = null, subject = null;
+            var forArchive = false;
             if (operation == Create)
             {
                 if (!commit.TryGetProperty("record", out var record) || record.ValueKind != JsonValueKind.Object)
@@ -68,6 +70,7 @@ public readonly record struct StreamEvent(
                     // A reply whose parent can't be read is still a reply: it must not pass for a post.
                     parent = Text(to, "uri") ?? "";
                 }
+                forArchive = collection == Post && EnglishOrUntagged(record);
                 if (collection == Repost)
                 {
                     subject = record.TryGetProperty("subject", out var of) && of.ValueKind == JsonValueKind.Object ? Text(of, "uri") : null;
@@ -77,13 +80,41 @@ public readonly record struct StreamEvent(
                     }
                 }
             }
-            read = new StreamEvent(did, timeUs, collection, operation, rkey, parent, subject);
+            read = new StreamEvent(did, timeUs, collection, operation, rkey, parent, subject, forArchive);
             return true;
         }
         catch (JsonException)
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Whether a post's language tags include English, or it has none. The
+    /// tags are what the author's app declared, not what the words are: "en"
+    /// and "en-US" are English, a post tagged only otherwise is not, and a
+    /// post with no tags, as most posting tools leave it, can't be told.
+    /// </summary>
+    private static bool EnglishOrUntagged(JsonElement record)
+    {
+        if (!record.TryGetProperty("langs", out var langs) || langs.ValueKind != JsonValueKind.Array)
+        {
+            return true;
+        }
+        var tagged = false;
+        foreach (var lang in langs.EnumerateArray())
+        {
+            if (lang.ValueKind != JsonValueKind.String || lang.GetString() is not { Length: > 0 } tag)
+            {
+                continue;
+            }
+            tagged = true;
+            if (tag.StartsWith("en", StringComparison.OrdinalIgnoreCase) && (tag.Length == 2 || tag[2] == '-'))
+            {
+                return true;
+            }
+        }
+        return !tagged;
     }
 
     private static string? Text(JsonElement element, string name) =>
