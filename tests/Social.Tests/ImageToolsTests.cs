@@ -75,7 +75,7 @@ public sealed class ImageToolsTests(McpEndpointTests.Factory factory) : IClassFi
         var tools = await client.ListToolsAsync(cancellationToken: Ct);
 
         Assert.Equal(
-            new[] { "bills_that_moved", "check_post", "feed_status", "follow_list", "member_socials", "our_accounts", "our_outbox", "our_posts", "scored_posts" }.Concat(ImageTools).Order(StringComparer.Ordinal),
+            new[] { "bills_that_moved", "check_post", "listening_status", "member_socials", "our_accounts", "our_outbox", "our_posts" }.Concat(ImageTools).Order(StringComparer.Ordinal),
             tools.Select(t => t.Name).Order(StringComparer.Ordinal));
     }
 

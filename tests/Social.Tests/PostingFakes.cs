@@ -69,7 +69,8 @@ public sealed class FakeWorld : HttpMessageHandler
     public JsonArray BlueskyFeed { get; } = [];
 
     /// <summary>Records written at a key we chose, by collection and key.</summary>
-    public Dictionary<(string Collection, string Rkey), JsonObject> BlueskyPut { get; } = [];
+    /// <summary>The records deleted from an account of ours.</summary>
+    public List<(string Repo, string Collection, string Rkey)> BlueskyDeleted { get; } = [];
 
     // Facebook.
     public List<Dictionary<string, string>> FacebookPosts { get; } = [];
@@ -181,13 +182,10 @@ public sealed class FakeWorld : HttpMessageHandler
                         ["mimeType"] = request.Content!.Headers.ContentType!.MediaType, ["size"] = bytes.Length,
                     },
                 });
-            case "com.atproto.repo.putRecord":
-                var put = JsonNode.Parse(body)!;
-                BlueskyPut[(put["collection"]!.GetValue<string>(), put["rkey"]!.GetValue<string>())] = put["record"]!.DeepClone().AsObject();
-                return Json(new JsonObject
-                {
-                    ["uri"] = $"at://did:plc:us/{put["collection"]}/{put["rkey"]}", ["cid"] = "cid-put",
-                });
+            case "com.atproto.repo.deleteRecord":
+                var gone = JsonNode.Parse(body)!;
+                BlueskyDeleted.Add((gone["repo"]!.GetValue<string>(), gone["collection"]!.GetValue<string>(), gone["rkey"]!.GetValue<string>()));
+                return Json(new JsonObject());
             case "com.atproto.repo.createRecord":
                 if (OnBlueskyCreate?.Invoke() is { } instead)
                 {
@@ -305,20 +303,6 @@ public sealed class FakeWorld : HttpMessageHandler
                     profiles.Add(new JsonObject { ["did"] = match.Value, ["handle"] = match.Key, ["displayName"] = "A made-up account" });
                 }
                 return Json(new JsonObject { ["profiles"] = profiles });
-            case "app.bsky.feed.getFeedGenerator":
-                var feed = query["feed"]!;
-                var record = BlueskyPut.FirstOrDefault(r => feed.EndsWith($"/{r.Key.Collection}/{r.Key.Rkey}", StringComparison.Ordinal)).Value;
-                return record is null
-                    ? BlueskyError(HttpStatusCode.BadRequest, "InvalidRequest", "could not find feed")
-                    : Json(new JsonObject
-                    {
-                        ["view"] = new JsonObject
-                        {
-                            ["uri"] = feed, ["did"] = record["did"]!.DeepClone(), ["displayName"] = record["displayName"]!.DeepClone(),
-                            ["description"] = record["description"]?.DeepClone(), ["acceptsInteractions"] = record["acceptsInteractions"]?.DeepClone(),
-                        },
-                        ["isOnline"] = true, ["isValid"] = true,
-                    });
             case "app.bsky.feed.getAuthorFeed":
                 return Json(new JsonObject { ["feed"] = BlueskyFeed.DeepClone() });
             default:

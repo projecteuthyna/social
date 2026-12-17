@@ -1,6 +1,6 @@
 namespace Social.Listening;
 
-/// <summary>How the service listens to Bluesky: the stream it reads, the archive it keeps, and the feed it serves.</summary>
+/// <summary>How the service listens to Bluesky: the stream it reads, the archive it keeps, and whose posts it scores.</summary>
 public sealed class ListeningOptions
 {
     /// <summary>Off, nothing connects to Bluesky's stream: for tests and a laptop.</summary>
@@ -33,36 +33,27 @@ public sealed class ListeningOptions
     /// <summary>A file is closed once it holds this many bytes of posts, before compression.</summary>
     public long ArchiveFileBytes { get; set; } = 32 * 1024 * 1024;
 
-    /// <summary>How long a post stays on the feed.</summary>
-    public TimeSpan FeedWindow { get; set; } = TimeSpan.FromDays(7);
+    /// <summary>Whose posts are scored.</summary>
+    public GateOptions Gate { get; set; } = new();
 
-    /// <summary>The feed's record key on our Bluesky account, the last part of its address.</summary>
-    public string FeedKey { get; set; } = "euthyna";
-
-    /// <summary>
-    /// The Bluesky accounts the feed answers, as handles or DIDs separated by
-    /// commas. Everyone else gets an empty feed.
-    /// </summary>
-    public string FeedViewers { get; set; } = "";
-
-    /// <summary>Where a did:plc account's signing key is looked up.</summary>
-    public Uri PlcDirectory { get; set; } = new("https://plc.directory/");
-
-    /// <summary>How often the follow list is read again from the database.</summary>
-    public TimeSpan FollowsRefresh { get; set; } = TimeSpan.FromSeconds(30);
-
-    /// <summary>The record key of Euthyna Not, the feed of the posts the scoring would leave out.</summary>
-    public string NotFeedKey { get; set; } = "euthyna-not";
+    /// <summary>How long a post stays in a channel. A marked post is kept for as long as its mark.</summary>
+    public TimeSpan ChannelWindow { get; set; } = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// On, the feed leaves out the posts scored under the line, the ones Euthyna Not shows. Off, every post is on
-    /// the feed whatever its score.
+    /// A post that misses a channel by no more than this is kept beside it, so a person can see what the channel
+    /// just leaves out and mark what it should have taken.
     /// </summary>
-    public bool Filtering { get; set; } = true;
+    public float Margin { get; set; } = 0.05f;
+
+    /// <summary>How many posts can wait to be scored. Past that, new ones are passed over and counted.</summary>
+    public int ScoringQueue { get; set; } = 5000;
 
     /// <summary>The folder the embedding model's files are in: under the service's own folder unless a full path.</summary>
     public string ModelFolder { get; set; } = "model";
 
-    /// <summary>How often the service looks for posts on the feed that have no score yet.</summary>
-    public TimeSpan ScoreEvery { get; set; } = TimeSpan.FromSeconds(5);
+    /// <summary>
+    /// Feeds to take down from our Bluesky account when the service starts: the record keys of feeds the service
+    /// once published and no longer serves.
+    /// </summary>
+    public string[] RetiredFeeds { get; set; } = [];
 }

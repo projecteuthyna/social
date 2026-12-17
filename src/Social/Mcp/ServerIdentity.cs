@@ -9,7 +9,7 @@ public static class ServerIdentity
     public const string Title = "Euthyna Social";
     public const string Description =
         "Project Euthyna's social media platform: the bills to commission stories from, " +
-        "the images that go out with a story or a post, posting to our social accounts, the Euthyna Feed, " +
+        "the images that go out with a story or a post, posting to our social accounts, listening to Bluesky, " +
         "and the social accounts we hold for legislators.";
     public const string Website = "https://projecteuthyna.com/";
     public const string Icon = "https://projecteuthyna.com/favicon.svg";
@@ -66,28 +66,15 @@ public static class ServerIdentity
         person you're working with first. our_posts
         reads what we have posted from the accounts themselves. No tool edits or deletes a post.
 
-        Listening: the Euthyna Feed is a Bluesky feed of the posts of the accounts on our follow list. The
-        list is kept privately in this service: it is not who our account follows on Bluesky, adding to it
-        follows nobody, and nobody on Bluesky can see it. follow_list reads it, and add_to_follow_list and
-        remove_from_follow_list change it; change it when the person you're working with asks. feed_status
-        says whether the feed is being kept up to date, and counts the signals the Bluesky app reports
-        from its viewers: "Show more like this" and "Show less like this", and the posts they saw, opened,
-        liked, reposted, replied to, quoted and shared. publish_feed puts a feed's name and description on
-        our Bluesky profile, which is public: call it only with words the person you're working with has
-        said yes to.
-
-        Scoring: every post on the feed is scored for whether it belongs there, by how close its words are
-        to examples of what belongs and of what doesn't. The examples are the feed's topic, plain sentences
-        that set_feed_topic sets, and the posts viewers marked: "Show less like this" says a post doesn't
-        belong, and "Show more like this", a like, a repost, a reply, a quote or a share says it does.
-        An account on the follow list has a kind, which set_account_kind sets: a member of Congress and a
-        committee are followed for who they are, so their posts are never left out, and the scoring applies
-        to the rest. The posts scored under the line are shown on a second feed, Euthyna Not, which
-        publish_feed publishes with feed "not", and scored_posts lists them with the examples each score
-        came from. The feed itself leaves those posts out while filtering is on, which feed_status gives
-        as scoring.filtering and no tool changes. A viewer's "Show less like this" on the feed and "Show
-        more like this" on Euthyna Not correct the scoring's mistakes, and feed_status says how often
-        the scoring agrees with the viewers' own marks.
+        Listening: the service reads every public post on Bluesky as it is made and keeps channels. A
+        channel is the discourse on one topic: the posts, from anyone on Bluesky, that plain sentences say
+        belong there. The service counts how each account posts and what answers it draws, and scores the
+        posts of accounts that post like a publisher or draw attention, and a few of everyone else's
+        drawn at random; a post whose words are close to a channel's examples of what belongs, and closer
+        to those than to its examples of what doesn't, is in the channel. People read the channels on the
+        Social Desk, correct them by marking posts, and set their sentences there. listening_status says
+        whether all of this is working, and gives each channel's sentences, how many posts it holds and
+        how often the scoring agrees with people's marks. No tool here reads a channel's posts yet.
 
         Members' accounts: we keep a list of legislators' own social accounts, and each member's page on
         projecteuthyna.com draws from it. member_socials reads it, for a member, a name, an account's

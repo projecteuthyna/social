@@ -8,17 +8,11 @@ using Social.Posting.Platforms;
 
 namespace Social.Desk;
 
-/// <summary>The Social Desk's settings, under <c>Desk</c>.</summary>
-public sealed class DeskOptions
-{
-    /// <summary>How far from the line, either side, a post's score still counts as borderline.</summary>
-    public float BorderlineMargin { get; set; } = 0.03f;
-}
-
 /// <summary>
-/// What the Social Desk's pages ask the service for: the feed's posts as
-/// pointers with their scores and marks, why a post scored as it did, marking
-/// a post, and the follow list. A post's words never pass through here: the
+/// What the Social Desk's pages ask the service for: the channels and their
+/// definitions, a channel's posts as pointers with their scores and marks, why
+/// a post scored as it did, marking a post, and what the service has counted
+/// of an account. A post's words never pass through here: the
 /// browser reads each post from Bluesky. Everything public a person does on
 /// Bluesky from the desk goes from their browser to Bluesky, not through the
 /// service.
@@ -28,14 +22,13 @@ public static class DeskApi
     /// <summary>Reading: any holder of <see cref="McpRoles.Read"/>.</summary>
     public const string ReadPolicy = "DeskRead";
 
-    /// <summary>Marking posts and changing the follow list: the role the tools that do the same ask for.</summary>
+    /// <summary>Marking posts and changing a channel: the role that posting asks for.</summary>
     public const string WritePolicy = "DeskWrite";
 
     private const int MaxPostUri = 512;
 
     public static IServiceCollection AddDesk(this IServiceCollection services, IConfiguration configuration)
     {
-        services.Configure<DeskOptions>(configuration.GetSection("Desk"));
         services.AddAuthorizationBuilder()
             .AddPolicy(ReadPolicy, p => p.RequireAuthenticatedUser().RequireRole(McpRoles.Read, McpRoles.PostsWrite))
             .AddPolicy(WritePolicy, p => p.RequireAuthenticatedUser().RequireRole(McpRoles.PostsWrite));
@@ -70,93 +63,132 @@ public static class DeskApi
             canChange = http.User.IsInRole(McpRoles.PostsWrite),
         })).RequireAuthorization(ReadPolicy);
 
-        api.MapGet("/feed", async (
-            string? view, bool? unmarked, string? cursor, int? limit,
-            IListeningStore store, Scorer scorer, IOptions<DeskOptions> options, CancellationToken cancellationToken) =>
+        api.MapGet("/channels", async (IListeningStore store, Scorer scorer, CancellationToken cancellationToken) =>
         {
-            var which = (view ?? "euthyna").Trim().ToLowerInvariant() switch
+            // Read now, so a mark just made is among the examples the agreement counts.
+            await scorer.RefreshAsync(cancellationToken);
+            var channels = new List<ChannelStatus>();
+            foreach (var channel in scorer.Channels.Values.OrderBy(c => c.Key, StringComparer.Ordinal))
             {
-                "euthyna" => DeskView.Kept,
-                "not" => DeskView.LeftOut,
-                "borderline" => DeskView.Borderline,
-                _ => throw new CheckProblem("view is \"euthyna\", \"not\" or \"borderline\"."),
+                channels.Add(await ListeningTools.StatusAsync(channel, scorer, store, cancellationToken));
+            }
+            return Results.Json(new { scoring = scorer.Ready, margin = Math.Round(scorer.Margin, 3), channels });
+        }).RequireAuthorization(ReadPolicy);
+
+        api.MapPut("/channel", async (ChannelRequest request, IListeningStore store, Scorer scorer, CancellationToken cancellationToken) =>
+        {
+            var key = (request.Channel ?? "").Trim();
+            if (key.Length is 0 or > 40 || key.Any(c => c is not ((>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')))
+            {
+                throw new CheckProblem("channel is a channel's key: up to 40 lower-case letters, digits and hyphens.");
+            }
+            await scorer.RefreshAsync(cancellationToken);
+            var was = scorer.Channels.GetValueOrDefault(key);
+            var name = (request.Name ?? was?.Name ?? "").Trim();
+            if (name.Length is 0 or > 80)
+            {
+                throw new CheckProblem("name is the channel's name, up to 80 characters.");
+            }
+            if (request.Line is < -1 or > 1 || request.MinCloseness is < -1 or > 1)
+            {
+                throw new CheckProblem("line and minCloseness are between -1 and 1.");
+            }
+            var set = await scorer.SetChannelAsync(
+                key, name, ListeningTools.Lines(request.Belongs, "belongs"), ListeningTools.Lines(request.DoesNotBelong, "doesNotBelong"),
+                request.Line, request.MinCloseness, cancellationToken);
+            return Results.Json(await ListeningTools.StatusAsync(set, scorer, store, cancellationToken));
+        }).RequireAuthorization(WritePolicy);
+
+        api.MapGet("/posts", async (
+            string? channel, string? view, bool? unmarked, string? cursor, int? limit,
+            IListeningStore store, Scorer scorer, CancellationToken cancellationToken) =>
+        {
+            var which = (view ?? "in").Trim().ToLowerInvariant() switch
+            {
+                "in" => ChannelView.In,
+                "outside" => ChannelView.Outside,
+                _ => throw new CheckProblem("view is \"in\" or \"outside\"."),
             };
-            long? beforeUs = null, beforeId = null;
+            long? beforeUs = null;
+            string? beforeUri = null;
             if (!string.IsNullOrEmpty(cursor))
             {
-                if (cursor.Split(':') is [var us, var id] && long.TryParse(us, out var atUs) && long.TryParse(id, out var entryId))
+                if (cursor.IndexOf(':') is > 0 and var colon && long.TryParse(cursor[..colon], out var atUs))
                 {
-                    (beforeUs, beforeId) = (atUs, entryId);
+                    (beforeUs, beforeUri) = (atUs, PostUri(cursor[(colon + 1)..]));
                 }
                 else
                 {
                     throw new CheckProblem("The cursor isn't one this service gave.");
                 }
             }
-            // Read now, so a mark just made is among the examples the agreement counts.
             await scorer.RefreshAsync(cancellationToken);
-            var (line, margin) = (scorer.Line, options.Value.BorderlineMargin);
+            var asked = Channel(scorer, channel);
+            var bar = asked.Bar(scorer.Margin);
             var size = Math.Clamp(limit ?? 25, 1, 50);
-            var page = await store.DeskPageAsync(which, line, margin, unmarked ?? false, size, beforeUs, beforeId, cancellationToken);
-            var uris = page.Select(e => e.PostUri).ToList();
-            var scores = (await store.ScoresAsync(uris, cancellationToken)).ToDictionary(s => s.PostUri, StringComparer.Ordinal);
-            var marks = await store.MarksAsync(uris, cancellationToken);
-            var follows = (await store.FollowsAsync(cancellationToken)).ToDictionary(f => f.Did, StringComparer.Ordinal);
-            var counts = await store.DeskCountsAsync(line, margin, cancellationToken);
-            var agreement = scorer.Agreement();
+            var page = await store.PageAsync(asked.Key, which, bar, unmarked ?? false, size, beforeUs, beforeUri, cancellationToken);
+            var marks = await store.MarksAsync(asked.Key, [.. page.Select(p => p.PostUri)], cancellationToken);
+            var counts = await store.CountsAsync(asked.Key, bar, cancellationToken);
+            var agreement = scorer.Agreement(asked);
             return Results.Json(new
             {
-                posts = page.Select(e =>
+                posts = page.Select(p => new
                 {
-                    var score = scores.GetValueOrDefault(e.PostUri);
-                    var by = follows.GetValueOrDefault(e.ActorDid);
-                    return new
-                    {
-                        post = e.PostUri,
-                        by = new { did = e.ActorDid, handle = by?.Handle, name = by?.Name, kind = by?.Kind ?? AccountKinds.Other },
-                        repost = e.RepostUri,
-                        at = DateTimeOffset.FromUnixTimeMilliseconds(e.AtUs / 1000),
-                        score = score?.Score is { } scored ? Math.Round(scored, 3) : (double?)null,
-                        verdict = Verdict(score, by?.Kind ?? AccountKinds.Other, line),
-                        mark = Mark(marks.GetValueOrDefault(e.PostUri)),
-                    };
+                    post = p.PostUri,
+                    by = p.AuthorDid,
+                    at = DateTimeOffset.FromUnixTimeMilliseconds(p.AtUs / 1000),
+                    why = p.Why,
+                    score = Math.Round(p.Score, 3),
+                    closeness = Math.Round(p.Closeness, 3),
+                    mark = marks.GetValueOrDefault(p.PostUri),
                 }),
-                cursor = page.Count == size ? $"{page[^1].AtUs}:{page[^1].Id}" : null,
-                line = Math.Round(line, 3),
-                margin = Math.Round(margin, 3),
-                scoring = scorer.Ready,
-                counts = new { euthyna = counts.Kept, not = counts.LeftOut, borderline = counts.Borderline },
+                cursor = page.Count == size ? $"{page[^1].AtUs}:{page[^1].PostUri}" : null,
+                counts = new
+                {
+                    @in = new { all = counts.In.All, unmarked = counts.In.Unmarked },
+                    outside = new { all = counts.Outside.All, unmarked = counts.Outside.Unmarked },
+                },
                 agreement = new { agreement.MarkedLess, agreement.LessLeftOut, agreement.MarkedMore, agreement.MoreKept },
+                rescoring = scorer.Rescoring(asked.Key),
             });
         }).RequireAuthorization(ReadPolicy);
 
-        api.MapGet("/why", async (string? post, IListeningStore store, Scorer scorer, CancellationToken cancellationToken) =>
+        api.MapGet("/why", async (string? channel, string? post, IListeningStore store, Scorer scorer, CancellationToken cancellationToken) =>
         {
             var uri = PostUri(post);
             await scorer.RefreshAsync(cancellationToken);
-            var score = (await store.ScoresAsync([uri], cancellationToken)).FirstOrDefault();
-            if (!scorer.Ready || scorer.Topic is null || score?.Vector is not { } vector)
+            var asked = Channel(scorer, channel);
+            var kept = await store.PostAsync(asked.Key, uri, cancellationToken);
+            var vector = await store.VectorAsync(uri, cancellationToken);
+            if (vector is null)
             {
-                return Results.Json(new { scored = false, line = Math.Round(scorer.Line, 3), belongs = Array.Empty<object>(), doesNotBelong = Array.Empty<object>() });
+                return Results.Json(new
+                {
+                    scored = false, line = Math.Round(asked.Line, 3), minCloseness = Math.Round(asked.MinCloseness, 3),
+                    belongs = Array.Empty<object>(), doesNotBelong = Array.Empty<object>(),
+                });
             }
             // The examples as they stand now, never counting the post's own mark.
-            var verdict = scorer.Judge(vector, uri);
-            var marked = scorer.Examples.ToDictionary(e => e.PostUri, e => e.At, StringComparer.Ordinal);
+            var verdict = scorer.Judge(asked, vector, uri);
+            var marked = scorer.Examples.Where(e => e.Channel == asked.Key).ToDictionary(e => e.PostUri, e => e.At, StringComparer.Ordinal);
             object Near(Near near) => new
             {
                 post = near.PostUri,
-                topicLine = near.TopicLine,
+                sentence = near.Sentence,
                 similarity = Math.Round(near.Similarity, 3),
                 markedAt = near.PostUri is { } example && marked.TryGetValue(example, out var at) ? at : (DateTimeOffset?)null,
             };
             return Results.Json(new
             {
                 scored = true,
-                score = score.Score is { } given ? Math.Round(given, 3) : (double?)null,
+                why = kept?.Why,
+                score = kept is null ? (double?)null : Math.Round(kept.Score, 3),
                 now = Math.Round(verdict.Score, 3),
-                line = Math.Round(scorer.Line, 3),
-                belongs = verdict.More.Select(Near),
-                doesNotBelong = verdict.Less.Select(Near),
+                closeness = Math.Round(verdict.Closeness, 3),
+                line = Math.Round(asked.Line, 3),
+                minCloseness = Math.Round(asked.MinCloseness, 3),
+                belongs = verdict.Belongs.Select(Near),
+                doesNotBelong = verdict.DoesNotBelong.Select(Near),
             });
         }).RequireAuthorization(ReadPolicy);
 
@@ -164,63 +196,60 @@ public static class DeskApi
             MarkRequest request, HttpContext http, IListeningStore store, Scorer scorer, TimeProvider time, CancellationToken cancellationToken) =>
         {
             var uri = PostUri(request.Post);
-            var named = (request.Mark ?? "").Trim().ToLowerInvariant() switch
+            var mark = (request.Mark ?? "").Trim().ToLowerInvariant();
+            if (mark is not (Marks.More or Marks.Less or Marks.None))
             {
-                "more" => ListeningSignals.More,
-                "less" => ListeningSignals.Less,
-                "none" => ListeningSignals.Cleared,
-                _ => throw new CheckProblem("mark is \"more\", \"less\" or \"none\"."),
-            };
-            await store.SignalAsync([new FeedSignal(Viewer(http), uri, named, "desk", time.GetUtcNow())], cancellationToken);
+                throw new CheckProblem("mark is \"more\", \"less\" or \"none\".");
+            }
             await scorer.RefreshAsync(cancellationToken);
-            var agreement = scorer.Agreement();
+            var asked = Channel(scorer, request.Channel);
+            // A mark makes the post an example, and an example is the post's numbers: a post we don't hold can't be one.
+            if (await store.VectorAsync(uri, cancellationToken) is null)
+            {
+                throw new CheckProblem("The service doesn't hold that post, so it can't be marked.");
+            }
+            await store.MarkAsync(new ChannelMark(asked.Key, uri, mark, Viewer(http), time.GetUtcNow()), cancellationToken);
+            await scorer.RefreshAsync(cancellationToken);
+            scorer.RescoreFromStart(asked.Key);
+            var agreement = scorer.Agreement(asked);
             return Results.Json(new
             {
                 post = uri,
-                mark = Mark(named),
+                mark = mark == Marks.None ? null : mark,
                 agreement = new { agreement.MarkedLess, agreement.LessLeftOut, agreement.MarkedMore, agreement.MoreKept },
             });
         }).RequireAuthorization(WritePolicy);
 
-        api.MapGet("/account", async (string? did, IListeningStore store, CancellationToken cancellationToken) =>
+        // What the service has counted of an account, and so why its posts are scored or aren't.
+        api.MapGet("/account", (string? did, Tallies tallies, IOptions<ListeningOptions> options, TimeProvider time) =>
         {
-            var followed = (await store.FollowsAsync(cancellationToken)).FirstOrDefault(f => f.Did == Did(did));
-            return Results.Json(View(followed));
-        }).RequireAuthorization(ReadPolicy);
-
-        api.MapPut("/follows", async (
-            FollowRequest request, IListeningStore store, Listener listener, Bluesky bluesky, TimeProvider time, CancellationToken cancellationToken) =>
-        {
-            var did = Did(request.Did);
-            var kind = Kind(request.Kind ?? AccountKinds.Other);
-            var follows = await store.FollowsAsync(cancellationToken);
-            if (follows.FirstOrDefault(f => f.Did == did) is { } already)
+            var nowUs = time.GetUtcNow().ToUnixTimeMilliseconds() * 1000;
+            var gate = options.Value.Gate;
+            var since = tallies.SinceUs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(tallies.SinceUs / 1000) : (DateTimeOffset?)null;
+            if (tallies.Of(Did(did), nowUs) is not { } tally)
             {
-                // On the list already: the kind is what changes, and only when one was given.
-                if (request.Kind is not null && already.Kind != kind)
+                return Results.Json(new { counted = false, countingSince = since, halfLifeDays = gate.HalfLifeDays, drawOneIn = gate.DrawOneIn });
+            }
+            return Results.Json(new
+            {
+                counted = true,
+                countingSince = since,
+                halfLifeDays = gate.HalfLifeDays,
+                drawOneIn = gate.DrawOneIn,
+                why = tallies.Why(tally),
+                posts = Math.Round(tally.Posts, 1),
+                originals = Math.Round(tally.Originals, 1),
+                linked = Math.Round(tally.Linked, 1),
+                site = tally.Site,
+                oneSite = Math.Round(tally.OneSite, 2),
+                responsesADay = Math.Round(tallies.ResponsesADay(tally), 1),
+                needs = new
                 {
-                    already = (await store.SetKindAsync([did], kind, cancellationToken)).FirstOrDefault() ?? already;
-                }
-                return Results.Json(View(already));
-            }
-            // The handle and name are Bluesky's, not the browser's.
-            var answer = await bluesky.ReadAsync($"app.bsky.actor.getProfile?actor={Uri.EscapeDataString(did)}", cancellationToken, missingIsAnAnswer: true);
-            if (!answer.Ok || answer.Body.Text("did") != did || answer.Body.Text("handle") is not { } handle)
-            {
-                throw new CheckProblem("Bluesky has no account by that DID, so nothing was added.");
-            }
-            var added = new Followed(did, handle, PostingTools.Given(answer.Body.Text("displayName")), time.GetUtcNow(), kind);
-            await store.FollowAsync([added], cancellationToken);
-            await listener.RefreshAsync(cancellationToken);
-            return Results.Json(View(added));
-        }).RequireAuthorization(WritePolicy);
-
-        api.MapDelete("/follows", async (string? did, IListeningStore store, Listener listener, CancellationToken cancellationToken) =>
-        {
-            await store.UnfollowAsync([Did(did)], cancellationToken);
-            await listener.RefreshAsync(cancellationToken);
-            return Results.Json(View(null));
-        }).RequireAuthorization(WritePolicy);
+                    posts = gate.PublisherPosts, originals = gate.PublisherOriginals, links = gate.PublisherLinks,
+                    oneSite = gate.PublisherOneSite, responsesADay = gate.AttentionADay,
+                },
+            });
+        }).RequireAuthorization(ReadPolicy);
 
         api.MapGet("/link-card", async (string? url, ILinkCards cards, CancellationToken cancellationToken) =>
         {
@@ -242,32 +271,8 @@ public static class DeskApi
 
     private static IResult Problem(string message, int status) => Results.Json(new { error = message }, statusCode: status);
 
-    private static string Verdict(PostScore? score, string kind, float line) => score switch
-    {
-        null => "waiting",
-        { Score: null } => "nothing to score",
-        _ when !AccountKinds.Scored(kind) => "always kept",
-        { Score: var s } when s < line => "left out",
-        _ => "kept",
-    };
-
-    private static string? Mark(string? signal) => signal switch
-    {
-        ListeningSignals.More => "more",
-        ListeningSignals.Less => "less",
-        _ => null,
-    };
-
-    private static object View(Followed? followed) => new
-    {
-        followed = followed is not null,
-        did = followed?.Did,
-        handle = followed?.Handle,
-        name = followed?.Name,
-        kind = followed?.Kind,
-        addedAt = followed?.AddedAt,
-        kinds = AccountKinds.All,
-    };
+    private static Channel Channel(Scorer scorer, string? given) =>
+        scorer.Channels.GetValueOrDefault((given ?? "").Trim()) ?? throw new CheckProblem("channel is the key of one of the channels.");
 
     /// <summary>Who marked: the signed-in person, by their Entra object ID. Never a name.</summary>
     private static string Viewer(HttpContext http) =>
@@ -284,17 +289,13 @@ public static class DeskApi
             ? did
             : throw new CheckProblem("did is an account's DID.");
 
-    private static string Kind(string given) =>
-        given.Trim().ToLowerInvariant() is var kind && AccountKinds.All.Contains(kind)
-            ? kind
-            : throw new CheckProblem("kind is \"member\", \"committee\", \"news\", \"organisation\" or \"other\".");
-
     private static string Link(string? given) =>
         Uri.TryCreate(given, UriKind.Absolute, out var link) && link.Scheme == Uri.UriSchemeHttps
             ? link.ToString()
             : throw new CheckProblem("url is an https address.");
 }
 
-public sealed record MarkRequest(string? Post, string? Mark);
+public sealed record MarkRequest(string? Channel, string? Post, string? Mark);
 
-public sealed record FollowRequest(string? Did, string? Kind);
+public sealed record ChannelRequest(
+    string? Channel, string? Name, string[]? Belongs, string[]? DoesNotBelong, float? Line, float? MinCloseness);

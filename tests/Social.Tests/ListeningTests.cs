@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
@@ -16,13 +15,17 @@ public static class Events
     public const string Stranger = "did:plc:stranger";
 
     /// <param name="langs">The post's language tags. Null for a post with none.</param>
-    public static byte[] Post(string did, string rkey, long us, string? replyTo = null, string[]? langs = null)
+    /// <param name="link">The address its link card goes to.</param>
+    /// <param name="quote">The address of the post it quotes.</param>
+    public static byte[] Post(
+        string did, string rkey, long us, string? replyTo = null, string[]? langs = null, string text = "A made-up post.",
+        string? link = null, string? quote = null)
     {
         var record = new JsonObject
         {
             ["$type"] = "app.bsky.feed.post",
             ["createdAt"] = "2026-12-12T15:00:00.000Z",
-            ["text"] = "A made-up post.",
+            ["text"] = text,
         };
         if (langs is not null)
         {
@@ -36,19 +39,35 @@ public static class Events
                 ["root"] = new JsonObject { ["cid"] = "c", ["uri"] = replyTo },
             };
         }
-        return Commit(did, us, StreamEvent.Create, StreamEvent.Post, rkey, record);
+        var card = link is null ? null : new JsonObject { ["uri"] = link, ["title"] = "The card's title", ["description"] = "The card's description" };
+        var quoted = quote is null ? null : new JsonObject { ["cid"] = "c", ["uri"] = quote };
+        if (card is not null && quoted is not null)
+        {
+            record["embed"] = new JsonObject
+            {
+                ["$type"] = "app.bsky.embed.recordWithMedia",
+                ["record"] = new JsonObject { ["record"] = quoted },
+                ["media"] = new JsonObject { ["$type"] = "app.bsky.embed.external", ["external"] = card },
+            };
+        }
+        else if (card is not null)
+        {
+            record["embed"] = new JsonObject { ["$type"] = "app.bsky.embed.external", ["external"] = card };
+        }
+        else if (quoted is not null)
+        {
+            record["embed"] = new JsonObject { ["$type"] = "app.bsky.embed.record", ["record"] = quoted };
+        }
+        return Commit(did, us, "create", StreamEvent.Post, rkey, record);
     }
 
     public static byte[] Repost(string did, string rkey, long us, string of) =>
-        Commit(did, us, StreamEvent.Create, StreamEvent.Repost, rkey, new JsonObject
+        Commit(did, us, "create", StreamEvent.Repost, rkey, new JsonObject
         {
             ["$type"] = "app.bsky.feed.repost",
             ["createdAt"] = "2026-12-12T15:00:00.000Z",
             ["subject"] = new JsonObject { ["cid"] = "c", ["uri"] = of },
         });
-
-    public static byte[] Delete(string did, string collection, string rkey, long us) =>
-        Commit(did, us, StreamEvent.Delete, collection, rkey, null);
 
     private static byte[] Commit(string did, long us, string operation, string collection, string rkey, JsonObject? record)
     {
@@ -101,18 +120,63 @@ public sealed class MovingTime(DateTimeOffset now) : TimeProvider
 public sealed class StreamEventTests
 {
     [Fact]
-    public void Reads_a_post_a_reply_and_a_repost()
+    public void Reads_a_post_with_its_words_and_the_site_its_link_goes_to()
     {
-        Assert.True(StreamEvent.TryRead(Events.Post(Events.Rep, "p1", 10), out var post));
-        Assert.Equal((Events.Rep, 10L, StreamEvent.Post, StreamEvent.Create, null),
-            (post.Did, post.TimeUs, post.Collection, post.Operation, post.ReplyParent));
+        Assert.True(StreamEvent.TryRead(
+            Events.Post(Events.Rep, "p1", 10, text: "A made-up headline", link: "https://WWW.News.Example.com/a/story"), out var post));
+
+        Assert.Equal((Events.Rep, 10L, true, false), (post.Did, post.TimeUs, post.IsPost, post.IsReply));
         Assert.Equal(Events.PostUri(Events.Rep, "p1"), post.Uri);
+        Assert.Equal("news.example.com", post.LinkHost);
+        Assert.Equal("A made-up headline\nThe card's title\nThe card's description", post.Words);
+        Assert.Empty(post.RespondsTo);
+    }
 
-        Assert.True(StreamEvent.TryRead(Events.Post(Events.Rep, "p2", 11, Events.PostUri(Events.Stranger, "x")), out var reply));
-        Assert.Equal(Events.Stranger, StreamEvent.DidOf(reply.ReplyParent));
+    [Fact]
+    public void A_link_in_a_posts_words_counts_when_it_has_no_card_and_pictures_are_read_by_their_descriptions()
+    {
+        var json = Encoding.UTF8.GetBytes(
+            """
+            {"did":"did:plc:rep","time_us":5,"kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.post","rkey":"k","record":{
+              "text":"Read this",
+              "facets":[{"features":[{"$type":"app.bsky.richtext.facet#mention","did":"did:plc:x"}]},
+                        {"features":[{"$type":"app.bsky.richtext.facet#link","uri":"https://blog.example.org/post"}]}],
+              "embed":{"$type":"app.bsky.embed.images","images":[{"alt":"A made-up chart"},{"alt":""}]}}}}
+            """);
 
-        Assert.True(StreamEvent.TryRead(Events.Repost(Events.Rep, "r1", 12, Events.PostUri(Events.Stranger, "x")), out var repost));
-        Assert.Equal(Events.PostUri(Events.Stranger, "x"), repost.Subject);
+        Assert.True(StreamEvent.TryRead(json, out var post));
+
+        Assert.Equal("blog.example.org", post.LinkHost);
+        Assert.Equal("Read this\nA made-up chart", post.Words);
+    }
+
+    [Fact]
+    public void A_reply_a_quote_and_a_repost_answer_another_account_and_never_the_authors_own()
+    {
+        var theirs = Events.PostUri(Events.Stranger, "x");
+        var own = Events.PostUri(Events.Rep, "mine");
+
+        Assert.True(StreamEvent.TryRead(Events.Post(Events.Rep, "p2", 11, replyTo: theirs), out var reply));
+        Assert.True(StreamEvent.TryRead(Events.Post(Events.Rep, "p3", 12, replyTo: own), out var thread));
+        Assert.True(StreamEvent.TryRead(Events.Post(Events.Rep, "p4", 13, quote: theirs), out var quote));
+        Assert.True(StreamEvent.TryRead(Events.Post(Events.Rep, "p5", 14, quote: theirs, link: "https://news.example.com/a"), out var both));
+        Assert.True(StreamEvent.TryRead(Events.Post(Events.Rep, "p6", 15, replyTo: theirs, quote: Events.PostUri(Events.Reporter, "y")), out var two));
+        Assert.True(StreamEvent.TryRead(Events.Repost(Events.Rep, "r1", 16, theirs), out var repost));
+        Assert.True(StreamEvent.TryRead(Events.Repost(Events.Rep, "r2", 17, own), out var ownRepost));
+
+        Assert.True(reply.IsReply);
+        Assert.Equal([Events.Stranger], reply.RespondsTo);
+        // A reply to the author's own post carries a thread on.
+        Assert.False(thread.IsReply);
+        Assert.Empty(thread.RespondsTo);
+        Assert.False(quote.IsReply);
+        Assert.Equal([Events.Stranger], quote.RespondsTo);
+        Assert.Equal([Events.Stranger], both.RespondsTo);
+        Assert.Equal("news.example.com", both.LinkHost);
+        Assert.Equal([Events.Stranger, Events.Reporter], two.RespondsTo);
+        Assert.False(repost.IsPost);
+        Assert.Equal([Events.Stranger], repost.RespondsTo);
+        Assert.Empty(ownRepost.RespondsTo);
     }
 
     [Theory]
@@ -144,6 +208,7 @@ public sealed class StreamEventTests
     [InlineData("""{"did":"did:plc:a","time_us":1,"kind":"identity","identity":{}}""")]
     [InlineData("""{"did":"did:plc:a","time_us":1,"kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.like","rkey":"k","record":{}}}""")]
     [InlineData("""{"did":"did:plc:a","time_us":1,"kind":"commit","commit":{"operation":"update","collection":"app.bsky.feed.post","rkey":"k","record":{}}}""")]
+    [InlineData("""{"did":"did:plc:a","time_us":1,"kind":"commit","commit":{"operation":"delete","collection":"app.bsky.feed.post","rkey":"k"}}""")]
     [InlineData("""{"did":"did:plc:a","time_us":1,"kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.repost","rkey":"k","record":{"subject":{"uri":"https://example.com"}}}}""")]
     [InlineData("""{"did":"did:plc:a","kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.post","rkey":"k","record":{}}}""")]
     [InlineData("not json")]
@@ -248,235 +313,368 @@ public sealed class ArchiveWriterTests
     }
 }
 
+/// <summary>The counts kept for each account, and what they say of whose posts to score. Every account is made up.</summary>
+public sealed class TalliesTests
+{
+    private const long Day = 86_400_000_000;
+    private const string News = "news.example.com";
+    private static readonly long Start = Events.Us(15, 0);
+
+    private readonly ListeningOptions options = new();
+
+    private Tallies Counting() => new(Options.Create(options));
+
+    private static void Post(Tallies tallies, string did, int times, bool original = true, string? site = News, long at = 0)
+    {
+        for (var i = 0; i < times; i++)
+        {
+            tallies.Posted(did, (at == 0 ? Start : at) + i, original, site);
+        }
+    }
+
+    [Fact]
+    public void An_account_that_posts_its_own_posts_with_links_to_one_site_posts_like_a_publisher()
+    {
+        var tallies = Counting();
+
+        Post(tallies, Events.Reporter, 9);
+        Assert.Null(tallies.Why(tallies.Of(Events.Reporter, Start + 9)!.Value));
+
+        Post(tallies, Events.Reporter, 1, at: Start + 9);
+        var tally = tallies.Of(Events.Reporter, Start + 10)!.Value;
+
+        Assert.Equal(GateReasons.Publisher, tallies.Why(tally));
+        Assert.Equal((10, 10, 10, News, 1.0), (tally.Posts, tally.Originals, tally.Linked, tally.Site, tally.OneSite));
+    }
+
+    [Fact]
+    public void Replying_linking_rarely_or_linking_all_over_is_not_posting_like_a_publisher()
+    {
+        var tallies = Counting();
+
+        Post(tallies, "did:plc:replies", 20, original: false);
+        Post(tallies, "did:plc:nolinks", 20, site: null);
+        for (var i = 0; i < 20; i++)
+        {
+            tallies.Posted("did:plc:manysites", Start + i, true, $"site{i}.example.com");
+        }
+        // Three links in four to its own site, the rest elsewhere: still a publisher.
+        for (var i = 0; i < 20; i++)
+        {
+            tallies.Posted("did:plc:mostlyone", Start + i, true, i % 4 == 3 ? $"site{i}.example.com" : News);
+        }
+
+        Assert.Null(tallies.Why(tallies.Of("did:plc:replies", Start + 20)!.Value));
+        Assert.Null(tallies.Why(tallies.Of("did:plc:nolinks", Start + 20)!.Value));
+        Assert.Null(tallies.Why(tallies.Of("did:plc:manysites", Start + 20)!.Value));
+        var mostly = tallies.Of("did:plc:mostlyone", Start + 20)!.Value;
+        Assert.Equal((News, GateReasons.Publisher), (mostly.Site, tallies.Why(mostly)));
+        Assert.Equal(0.75, mostly.OneSite, 2);
+    }
+
+    [Fact]
+    public void An_account_whose_posts_draw_many_responses_a_day_draws_attention()
+    {
+        var tallies = Counting();
+        for (var i = 0; i < 24; i++)
+        {
+            tallies.Responded(Events.Rep, Start + i);
+        }
+        Assert.Null(tallies.Why(tallies.Of(Events.Rep, Start + 24)!.Value));
+
+        tallies.Responded(Events.Rep, Start + 24);
+
+        var tally = tallies.Of(Events.Rep, Start + 25)!.Value;
+        Assert.Equal(GateReasons.Attention, tallies.Why(tally));
+        Assert.Equal(25, tallies.ResponsesADay(tally), 1);
+    }
+
+    [Fact]
+    public void Responses_a_day_is_a_rate_however_long_the_counting_has_run()
+    {
+        var tallies = Counting();
+        // Ten responses a day for sixty days: the count settles near ten times a fixed number of days.
+        for (var day = 0; day < 60; day++)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                tallies.Responded(Events.Rep, Start + day * Day + i);
+            }
+        }
+
+        var tally = tallies.Of(Events.Rep, Start + 60 * Day)!.Value;
+
+        Assert.Equal(10, tallies.ResponsesADay(tally), 0);
+        Assert.Null(tallies.Why(tally));
+    }
+
+    [Fact]
+    public void Counts_fade_by_half_each_half_life_so_an_account_that_stops_stops_counting()
+    {
+        var tallies = Counting();
+        Post(tallies, Events.Reporter, 12);
+
+        var later = tallies.Of(Events.Reporter, Start + 14 * Day)!.Value;
+
+        Assert.Equal(6, later.Posts, 1);
+        Assert.Equal(1.0, later.OneSite, 2);
+        Assert.Null(tallies.Why(later));
+        Assert.Null(tallies.Of("did:plc:nobody", Start));
+    }
+
+    [Fact]
+    public void The_draw_takes_about_one_post_in_fifty_and_always_the_same_ones()
+    {
+        var tallies = Counting();
+        var uris = Enumerable.Range(0, 20_000).Select(i => Events.PostUri(Events.Stranger, $"k{i}")).ToList();
+
+        var drawn = uris.Where(tallies.Drawn).ToList();
+
+        Assert.InRange(drawn.Count, 300, 500);
+        Assert.Equal(drawn, uris.Where(Counting().Drawn));
+        options.Gate.DrawOneIn = 0;
+        Assert.DoesNotContain(uris, tallies.Drawn);
+    }
+
+    [Fact]
+    public void What_changed_is_handed_over_once_and_put_back_when_it_couldnt_be_saved()
+    {
+        var tallies = Counting();
+        Post(tallies, Events.Reporter, 3);
+        tallies.Responded("did:web:example.com", Start + 5);
+
+        var first = tallies.TakeChanges(Start + 10);
+
+        Assert.Equal([Events.Reporter, "did:web:example.com"], first.Changed.Select(c => c.Did).Order());
+        Assert.Equal(3, first.Changed.Single(c => c.Did == Events.Reporter).Tally.Posts);
+        Assert.Empty(first.Forgotten);
+        Assert.Empty(tallies.TakeChanges(Start + 11).Changed);
+
+        tallies.PutBack(first);
+        Assert.Equal(2, tallies.TakeChanges(Start + 12).Changed.Count);
+        Assert.Equal((2, Start, Start + 5), (tallies.Count, tallies.SinceUs, tallies.ThroughUs));
+    }
+
+    [Fact]
+    public void An_account_gone_quiet_with_little_to_its_name_is_forgotten_and_one_with_more_is_kept()
+    {
+        var tallies = Counting();
+        Post(tallies, Events.Stranger, 1, site: null);
+        Post(tallies, Events.Reporter, 12);
+        tallies.TakeChanges(Start + 100);
+
+        Assert.Empty(tallies.TakeChanges(Start + Day).Forgotten);
+        var later = tallies.TakeChanges(Start + 3 * Day);
+
+        Assert.Equal([Events.Stranger], later.Forgotten);
+        Assert.Empty(later.Changed);
+        Assert.Equal(1, tallies.Count);
+        Assert.Null(tallies.Of(Events.Stranger, Start + 3 * Day));
+    }
+
+    [Fact]
+    public void Counting_starts_again_from_what_was_saved()
+    {
+        var before = Counting();
+        Post(before, Events.Reporter, 10);
+        var saved = before.TakeChanges(Start + 10);
+
+        var after = Counting();
+        after.Load(saved.Changed, before.SinceUs, before.ThroughUs);
+
+        Assert.Equal((1, Start, Start + 9), (after.Count, after.SinceUs, after.ThroughUs));
+        Assert.Equal(GateReasons.Publisher, after.Why(after.Of(Events.Reporter, Start + 10)!.Value));
+        Assert.Empty(after.TakeChanges(Start + 11).Changed);
+    }
+
+    [Theory]
+    [InlineData("did:plc:7zuwz6y53rxw5g3bm7qo4sgt")]
+    [InlineData("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData("did:plc:777777777777777777777777")]
+    public void A_plc_account_is_kept_as_a_number_that_gives_its_name_back(string did)
+    {
+        Assert.True(AccountKey.TryPlc(did, out var key));
+        Assert.Equal(did, AccountKey.Did(key));
+    }
+
+    [Theory]
+    [InlineData("did:web:example.com")]
+    [InlineData("did:plc:short")]
+    [InlineData("did:plc:7zuwz6y53rxw5g3bm7qo4sg1")]
+    [InlineData("did:plc:7ZUWZ6Y53RXW5G3BM7QO4SGT")]
+    public void Any_other_account_is_kept_by_its_name(string did) => Assert.False(AccountKey.TryPlc(did, out _));
+}
+
+/// <summary>What the listener does with each event: the archive, the tallies, and what is sent to be scored.</summary>
 public sealed class ListenerTests
 {
+    private const string Words = "A made-up post that says enough for the scoring to read it.";
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+    private readonly ListeningOptions options = new();
     private readonly InMemoryListeningStore store = new();
     private readonly KeptArchive kept = new();
+    private readonly ListeningStatus status = new();
     private readonly ArchiveWriter writer;
+    private readonly Tallies tallies;
+    private readonly Scorer scorer;
     private readonly Listener listener;
 
     public ListenerTests()
     {
-        writer = new ArchiveWriter(kept, Options.Create(new ListeningOptions()), TimeProvider.System);
-        listener = new Listener(store, writer, new ListeningStatus());
+        // Nothing is drawn at random unless a test says so.
+        options.Gate.DrawOneIn = 0;
+        var given = Options.Create(options);
+        writer = new ArchiveWriter(kept, given, TimeProvider.System);
+        tallies = new Tallies(given);
+        scorer = new Scorer(store, new WordsEmbedder(), given);
+        listener = new Listener(tallies, scorer, writer, status, given);
     }
 
-    private async Task Follow(params string[] dids)
+    private async Task<string[]> Archived()
     {
-        await store.FollowAsync([.. dids.Select(d => new Followed(d, d[8..] + ".example.com", null, DateTimeOffset.UtcNow))], Ct);
-        await listener.RefreshAsync(Ct, first: true);
-    }
-
-    private async Task<string[]> OnFeed() =>
-        [.. (await store.PageAsync(100, null, null, Ct)).Select(e => e.PostUri)];
-
-    [Fact]
-    public async Task Any_accounts_post_goes_to_the_archive_and_only_followed_accounts_posts_go_on_the_feed()
-    {
-        await Follow(Events.Rep);
-
-        await listener.HandleAsync(Events.Post(Events.Rep, "p1", Events.Us(15, 1)), Ct);
-        await listener.HandleAsync(Events.Post(Events.Stranger, "p2", Events.Us(15, 2)), Ct);
-        await listener.HandleAsync(Events.Repost(Events.Stranger, "r1", Events.Us(15, 3), Events.PostUri(Events.Rep, "p1")), Ct);
         writer.Close();
-
-        Assert.Equal(2, Assert.Single(await writer.WriteClosedAsync(Ct)).Posts);
-        Assert.Equal([Events.PostUri(Events.Rep, "p1")], await OnFeed());
+        return [.. (await writer.WriteClosedAsync(Ct)).SelectMany(f => kept.Lines(f.Name))];
     }
 
-    [Fact]
-    public async Task A_post_tagged_only_with_other_languages_stays_out_of_the_archive_and_still_goes_on_the_feed()
+    private void MakePublisher(string did)
     {
-        await Follow(Events.Rep);
-
-        await listener.HandleAsync(Events.Post(Events.Stranger, "english", Events.Us(15, 1), langs: ["en"]), Ct);
-        await listener.HandleAsync(Events.Post(Events.Stranger, "untagged", Events.Us(15, 2)), Ct);
-        await listener.HandleAsync(Events.Post(Events.Stranger, "japanese", Events.Us(15, 3), langs: ["ja"]), Ct);
-        await listener.HandleAsync(Events.Post(Events.Rep, "spanish", Events.Us(15, 4), langs: ["es"]), Ct);
-        writer.Close();
-
-        Assert.Equal(2, Assert.Single(await writer.WriteClosedAsync(Ct)).Posts);
-        Assert.Equal([Events.PostUri(Events.Rep, "spanish")], await OnFeed());
-    }
-
-    [Fact]
-    public async Task A_reply_goes_on_the_feed_when_it_is_to_the_authors_own_post_or_to_another_followed_account()
-    {
-        await Follow(Events.Rep, Events.Reporter);
-
-        await listener.HandleAsync(Events.Post(Events.Rep, "thread2", Events.Us(15, 1), Events.PostUri(Events.Rep, "thread1")), Ct);
-        await listener.HandleAsync(Events.Post(Events.Rep, "toReporter", Events.Us(15, 2), Events.PostUri(Events.Reporter, "x")), Ct);
-        await listener.HandleAsync(Events.Post(Events.Rep, "toStranger", Events.Us(15, 3), Events.PostUri(Events.Stranger, "x")), Ct);
-
-        Assert.Equal(
-            [Events.PostUri(Events.Rep, "toReporter"), Events.PostUri(Events.Rep, "thread2")],
-            await OnFeed());
-    }
-
-    [Fact]
-    public async Task A_repost_by_a_followed_account_puts_the_post_on_the_feed_once_and_undoing_it_takes_it_off()
-    {
-        await Follow(Events.Rep, Events.Reporter);
-        var post = Events.PostUri(Events.Stranger, "x");
-
-        await listener.HandleAsync(Events.Repost(Events.Rep, "r1", Events.Us(15, 1), post), Ct);
-        await listener.HandleAsync(Events.Repost(Events.Reporter, "r2", Events.Us(15, 2), post), Ct);
-
-        var entry = Assert.Single(await store.PageAsync(100, null, null, Ct));
-        Assert.Equal((post, Events.Rep, $"at://{Events.Rep}/app.bsky.feed.repost/r1"), (entry.PostUri, entry.ActorDid, entry.RepostUri));
-
-        await listener.HandleAsync(Events.Delete(Events.Rep, StreamEvent.Repost, "r1", Events.Us(15, 3)), Ct);
-        Assert.Empty(await OnFeed());
-    }
-
-    [Fact]
-    public async Task A_deleted_post_comes_off_the_feed_whoever_wrote_it()
-    {
-        await Follow(Events.Rep);
-        await listener.HandleAsync(Events.Post(Events.Rep, "p1", Events.Us(15, 1)), Ct);
-        await listener.HandleAsync(Events.Repost(Events.Rep, "r1", Events.Us(15, 2), Events.PostUri(Events.Stranger, "x")), Ct);
-
-        await listener.HandleAsync(Events.Delete(Events.Stranger, StreamEvent.Post, "x", Events.Us(15, 3)), Ct);
-        Assert.Equal([Events.PostUri(Events.Rep, "p1")], await OnFeed());
-
-        await listener.HandleAsync(Events.Delete(Events.Rep, StreamEvent.Post, "p1", Events.Us(15, 4)), Ct);
-        Assert.Empty(await OnFeed());
-    }
-
-    [Fact]
-    public async Task Posts_the_stream_repeats_after_a_restart_arent_archived_twice_and_stay_once_on_the_feed()
-    {
-        await Follow(Events.Rep);
-        listener.ArchivedThroughUs = Events.Us(15, 2);
-
-        await listener.HandleAsync(Events.Post(Events.Rep, "old", Events.Us(15, 2)), Ct);
-        await listener.HandleAsync(Events.Post(Events.Rep, "old", Events.Us(15, 2)), Ct);
-        await listener.HandleAsync(Events.Post(Events.Rep, "new", Events.Us(15, 3)), Ct);
-        writer.Close();
-
-        Assert.Equal(1, Assert.Single(await writer.WriteClosedAsync(Ct)).Posts);
-        Assert.Equal([Events.PostUri(Events.Rep, "new"), Events.PostUri(Events.Rep, "old")], await OnFeed());
-    }
-
-    [Fact]
-    public async Task Taking_an_account_off_the_list_takes_its_posts_off_the_feed()
-    {
-        await Follow(Events.Rep, Events.Reporter);
-        await listener.HandleAsync(Events.Post(Events.Rep, "p1", Events.Us(15, 1)), Ct);
-        await listener.HandleAsync(Events.Post(Events.Reporter, "p2", Events.Us(15, 2)), Ct);
-
-        await store.UnfollowAsync([Events.Rep], Ct);
-        await listener.RefreshAsync(Ct);
-        await listener.HandleAsync(Events.Post(Events.Rep, "p3", Events.Us(15, 3)), Ct);
-
-        Assert.Equal([Events.PostUri(Events.Reporter, "p2")], await OnFeed());
-    }
-}
-
-/// <summary>Tokens like the ones Bluesky sends with a request for a feed, signed with made-up keys.</summary>
-public sealed class ViewerKey : IDisposable
-{
-    private readonly ECDsa key;
-
-    public ViewerKey(bool k256 = true)
-    {
-        key = ECDsa.Create(k256 ? ECCurve.CreateFromFriendlyName("secp256k1") : ECCurve.NamedCurves.nistP256);
-        Algorithm = k256 ? "ES256K" : "ES256";
-        var q = key.ExportParameters(false).Q;
-        byte[] point = [.. k256 ? new byte[] { 0xE7, 0x01 } : [0x80, 0x24], (byte)(q.Y![^1] % 2 == 0 ? 2 : 3), .. q.X!];
-        Multibase = "z" + Base58(point);
-    }
-
-    public string Algorithm { get; }
-    public string Multibase { get; }
-
-    public string Token(string issuer, string audience, DateTimeOffset expires, string? call = "app.bsky.feed.getFeedSkeleton")
-    {
-        var header = Url(Encoding.UTF8.GetBytes($$"""{"typ":"JWT","alg":"{{Algorithm}}"}"""));
-        var claims = new JsonObject { ["iss"] = issuer, ["aud"] = audience, ["exp"] = expires.ToUnixTimeSeconds() };
-        if (call is not null)
+        // Counts fade from the first minute, so it takes a post or two past ten.
+        for (var i = 0; i < 12; i++)
         {
-            claims["lxm"] = call;
+            listener.Handle(Events.Post(did, $"earlier{i}", Events.Us(14, i), text: "Short.", link: "https://news.example.com/a"));
         }
-        var body = Url(Encoding.UTF8.GetBytes(claims.ToJsonString()));
-        var signature = key.SignData(Encoding.ASCII.GetBytes($"{header}.{body}"), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-        return $"{header}.{body}.{Url(signature)}";
     }
 
-    private static string Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-
-    private static string Base58(byte[] bytes)
+    [Fact]
+    public async Task A_post_in_English_or_with_no_language_tag_goes_to_the_archive_and_is_counted_and_others_do_neither()
     {
-        const string Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-        var value = new System.Numerics.BigInteger(bytes, isUnsigned: true, isBigEndian: true);
-        var text = new StringBuilder();
-        while (value > 0)
+        listener.Handle(Events.Post(Events.Rep, "p1", Events.Us(15, 1), langs: ["en"]));
+        listener.Handle(Events.Post(Events.Rep, "p2", Events.Us(15, 2)));
+        listener.Handle(Events.Post(Events.Rep, "p3", Events.Us(15, 3), langs: ["ja"]));
+        listener.Handle(Events.Repost(Events.Rep, "r1", Events.Us(15, 4), Events.PostUri(Events.Stranger, "x")));
+
+        Assert.Equal(2, (await Archived()).Length);
+        Assert.Equal(2, tallies.Of(Events.Rep, Events.Us(15, 5))!.Value.Posts, 2);
+        Assert.Equal((3, Events.Us(15, 4)), (status.Posts, status.LastEventUs));
+    }
+
+    [Fact]
+    public void Replies_quotes_and_reposts_are_counted_for_the_account_they_answer_unless_the_post_is_in_another_language()
+    {
+        var theirs = Events.PostUri(Events.Stranger, "x");
+
+        listener.Handle(Events.Post(Events.Rep, "p1", Events.Us(15, 1), replyTo: theirs));
+        listener.Handle(Events.Post(Events.Rep, "p2", Events.Us(15, 2), quote: theirs));
+        listener.Handle(Events.Repost(Events.Reporter, "r1", Events.Us(15, 3), theirs));
+        listener.Handle(Events.Post(Events.Rep, "p3", Events.Us(15, 4), replyTo: theirs, langs: ["ja"]));
+
+        Assert.Equal(3, tallies.Of(Events.Stranger, Events.Us(15, 5))!.Value.Responses, 2);
+        // The reply counts as a post of the replier's, and not as one of its own.
+        Assert.Equal(2, tallies.Of(Events.Rep, Events.Us(15, 5))!.Value.Posts, 2);
+        Assert.Equal(1, tallies.Of(Events.Rep, Events.Us(15, 5))!.Value.Originals, 2);
+    }
+
+    [Fact]
+    public void A_publishers_post_is_sent_to_be_scored_and_a_strangers_isnt()
+    {
+        MakePublisher(Events.Reporter);
+        var before = status.Sent.Publisher;
+        Assert.InRange(before, 1, 2);
+
+        listener.Handle(Events.Post(Events.Reporter, "p1", Events.Us(15, 1), text: Words, link: "https://news.example.com/b"));
+        listener.Handle(Events.Post(Events.Stranger, "p2", Events.Us(15, 2), text: Words));
+
+        Assert.Equal((before + 1, 0, 0), status.Sent);
+        Assert.Equal(before + 1, scorer.Counts.Waiting);
+    }
+
+    [Fact]
+    public void A_post_by_an_account_that_draws_attention_is_sent_to_be_scored()
+    {
+        for (var i = 0; i < 30; i++)
         {
-            text.Insert(0, Alphabet[(int)(value % 58)]);
-            value /= 58;
+            listener.Handle(Events.Repost($"did:plc:fan{i}", "r", Events.Us(14, i), Events.PostUri(Events.Rep, "x")));
         }
-        return new string('1', bytes.TakeWhile(b => b == 0).Count()) + text;
-    }
 
-    public void Dispose() => key.Dispose();
-}
+        listener.Handle(Events.Post(Events.Rep, "p1", Events.Us(15, 1), text: Words));
 
-public sealed class KnownKeys : IDidKeys
-{
-    public Dictionary<string, string> Keys { get; } = [];
-
-    public Task<string?> SigningKeyAsync(string did, CancellationToken cancellationToken) =>
-        Task.FromResult(Keys.GetValueOrDefault(did));
-}
-
-public sealed class FeedViewersTests
-{
-    private const string Us = "did:web:social.example.com";
-    private const string Viewer = "did:plc:viewer";
-    private static readonly DateTimeOffset Now = new(2026, 12, 12, 15, 0, 0, TimeSpan.Zero);
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
-    private readonly KnownKeys keys = new();
-    private readonly FeedViewers viewers;
-
-    public FeedViewersTests() =>
-        viewers = new FeedViewers(keys, Options.Create(new ListeningOptions { FeedViewers = "@Reader.Example.com, did:plc:viewer" }), new FixedTime(Now));
-
-    [Fact]
-    public void Reads_the_configured_viewers_as_bare_lower_case_names() =>
-        Assert.Equal(["did:plc:viewer", "reader.example.com"], viewers.Allowed.Order());
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_token_the_viewer_signed_for_us_names_the_viewer(bool k256)
-    {
-        using var key = new ViewerKey(k256);
-        keys.Keys[Viewer] = key.Multibase;
-
-        Assert.Equal(Viewer, await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
-        Assert.Equal(Viewer, await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1), call: null), Us, FeedViewers.Skeleton, Ct));
-        // Named with the feed service's name on our DID, as a request passed on by the viewer's own server can be.
-        Assert.Equal(Viewer, await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us + "#bsky_fg", Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
-        Assert.Equal(Viewer, await viewers.ViewerAsync(
-            "Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1), call: FeedViewers.Interactions), Us, FeedViewers.Interactions, Ct));
+        Assert.Equal((0, 1, 0), status.Sent);
     }
 
     [Fact]
-    public async Task A_token_for_someone_else_or_another_call_or_another_time_names_nobody()
+    public void A_strangers_post_is_sent_to_be_scored_when_it_is_drawn()
     {
-        using var key = new ViewerKey();
-        using var other = new ViewerKey();
-        keys.Keys[Viewer] = key.Multibase;
+        options.Gate.DrawOneIn = 1;
 
-        Assert.Null(await viewers.ViewerAsync(null, Us, FeedViewers.Skeleton, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer not.a.token", Us, FeedViewers.Skeleton, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, "did:web:elsewhere.example.com", Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(-5)), Us, FeedViewers.Skeleton, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1), call: "com.atproto.repo.createRecord"), Us, FeedViewers.Skeleton, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us, Now.AddMinutes(1)), Us, FeedViewers.Interactions, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token(Viewer, Us + "#other", Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + other.Token(Viewer, Us, Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
-        Assert.Null(await viewers.ViewerAsync("Bearer " + key.Token("did:plc:unknown", Us, Now.AddMinutes(1)), Us, FeedViewers.Skeleton, Ct));
+        listener.Handle(Events.Post(Events.Stranger, "p1", Events.Us(15, 1), text: Words));
+
+        Assert.Equal((0, 0, 1), status.Sent);
+    }
+
+    [Fact]
+    public void A_reply_to_another_account_and_a_post_of_a_few_words_arent_scored_and_a_thread_is()
+    {
+        options.Gate.DrawOneIn = 1;
+
+        listener.Handle(Events.Post(Events.Rep, "p1", Events.Us(15, 1), text: Words, replyTo: Events.PostUri(Events.Stranger, "x")));
+        listener.Handle(Events.Post(Events.Rep, "p2", Events.Us(15, 2), text: "Too short."));
+        listener.Handle(Events.Post(Events.Rep, "p3", Events.Us(15, 3), text: Words, langs: ["ja"]));
+        Assert.Equal(0, scorer.Counts.Waiting);
+
+        listener.Handle(Events.Post(Events.Rep, "p4", Events.Us(15, 4), text: Words, replyTo: Events.PostUri(Events.Rep, "p2")));
+        // A few words and a link: the link's card says what the story is.
+        listener.Handle(Events.Post(Events.Rep, "p5", Events.Us(15, 5), text: "New:", link: "https://news.example.com/a"));
+
+        Assert.Equal(2, scorer.Counts.Waiting);
+    }
+
+    [Fact]
+    public async Task What_the_stream_repeats_after_a_restart_isnt_archived_or_counted_twice()
+    {
+        listener.Handle(Events.Post(Events.Rep, "p1", Events.Us(15, 1)));
+        listener.Handle(Events.Repost(Events.Reporter, "r1", Events.Us(15, 2), Events.PostUri(Events.Rep, "p1")));
+        // As the reader does when it opens the stream again.
+        listener.ArchivedThroughUs = Events.Us(15, 1);
+        listener.CountedThroughUs = tallies.ThroughUs;
+
+        listener.Handle(Events.Post(Events.Rep, "p1", Events.Us(15, 1)));
+        listener.Handle(Events.Repost(Events.Reporter, "r1", Events.Us(15, 2), Events.PostUri(Events.Rep, "p1")));
+        listener.Handle(Events.Post(Events.Rep, "p2", Events.Us(15, 3)));
+
+        var rep = tallies.Of(Events.Rep, Events.Us(15, 4))!.Value;
+        Assert.Equal(2, rep.Posts, 2);
+        Assert.Equal(1, rep.Responses, 2);
+        // The first post is held from the first time, and its repeat adds nothing.
+        Assert.Equal(2, (await Archived()).Length);
+    }
+
+    [Fact]
+    public async Task Records_that_share_a_moment_are_each_archived_and_counted()
+    {
+        // One commit can carry several records, and the stream gives them one time.
+        listener.Handle(Events.Post(Events.Rep, "p1", Events.Us(15, 1)));
+        listener.Handle(Events.Post(Events.Rep, "p2", Events.Us(15, 1)));
+        listener.Handle(Events.Repost(Events.Reporter, "r1", Events.Us(15, 1), Events.PostUri(Events.Rep, "p1")));
+
+        var rep = tallies.Of(Events.Rep, Events.Us(15, 2))!.Value;
+        Assert.Equal(2, rep.Posts, 2);
+        Assert.Equal(1, rep.Responses, 2);
+        Assert.Equal(2, (await Archived()).Length);
+    }
+
+    [Fact]
+    public void Without_a_model_nothing_is_sent_to_be_scored_and_the_rest_goes_on()
+    {
+        options.Gate.DrawOneIn = 1;
+        var given = Options.Create(options);
+        var unready = new Scorer(store, new OnnxEmbedder(
+            Options.Create(new ListeningOptions { ModelFolder = Path.Combine(Path.GetTempPath(), "no-model-here") }),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<OnnxEmbedder>.Instance), given);
+        var plain = new Listener(tallies, unready, writer, status, given);
+
+        plain.Handle(Events.Post(Events.Rep, "p1", Events.Us(15, 1), text: Words));
+
+        Assert.Equal((0, 0, 0), status.Sent);
+        Assert.Equal(1, tallies.Of(Events.Rep, Events.Us(15, 2))!.Value.Posts, 2);
     }
 }

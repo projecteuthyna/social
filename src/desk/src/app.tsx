@@ -1,43 +1,42 @@
-// The Bluesky client's one screen: the feed's posts in three views, each with
-// its public acts and its training marks, and beside the selected post why it
-// is here and who wrote it.
+// The Bluesky client's one screen: a channel's posts, the ones in it and the
+// ones that just missed it, each with its public acts and its training marks,
+// and beside the selected post why it is here, who wrote it and what the
+// channel is for.
 import type { AppBskyActorDefs } from '@atproto/api';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { type Bluesky, words } from './bluesky';
 import { Composer, type Draft } from './composer';
 import { Icon } from './icons';
 import { Modal } from './modal';
-import { AccountPanel, kindName, score, WhyPanel } from './panel';
+import { AccountPanel, ChannelEditor, ChannelPanel, gateName, score, WhyPanel } from './panel';
 import { Actions, type Acts, Avatar, Body, Head, type Post, recordOf } from './post';
-import { type Entry, type FeedPage, type Listed, type Mark, NotAllowed, type Service, SignedOut, type View, type Why } from './service';
+import { type Channels, type Counted, type Definition, type Entry, type Mark, NotAllowed, type PostsPage, type Service, SignedOut, type View, type Why } from './service';
 import { type Config, signOut } from './signin';
 import { Thread } from './thread';
 
 const VIEWS: { id: View; name: string; about: string }[] = [
-  { id: 'euthyna', name: 'Euthyna', about: 'The posts the feed keeps. Mark the ones it should not have.' },
-  { id: 'not', name: 'Euthyna Not', about: 'The posts the scoring leaves out. Mark the ones the feed should have kept.' },
-  { id: 'borderline', name: 'Borderline', about: 'The posts scored closest to the line, either side. A mark here teaches the most.' },
+  { id: 'in', name: 'In the channel', about: 'The posts the scoring puts in the channel. Mark the ones that don’t belong.' },
+  { id: 'outside', name: 'Just outside', about: 'The posts that just missed the channel. Mark the ones that belong.' },
 ];
-
-const VERDICTS: Record<Entry['verdict'], string> = {
-  kept: 'Kept', 'left out': 'Left out', 'always kept': 'Always kept', waiting: 'Waiting', 'nothing to score': 'Nothing to score',
-};
 
 type Profile = AppBskyActorDefs.ProfileViewDetailed | AppBskyActorDefs.ProfileViewBasic;
 
 export function App({ config, service, bluesky, me }: {
   config: Config; service: Service; bluesky: Bluesky; me: { name: string | null; canChange: boolean };
 }) {
-  const [view, setView] = useState<View>('euthyna');
+  const [view, setView] = useState<View>('in');
   const [unmarkedOnly, setUnmarkedOnly] = useState(false);
-  const [page, setPage] = useState<FeedPage | null>(null);
+  const [channels, setChannels] = useState<Channels | null>(null);
+  const [key, setKey] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [page, setPage] = useState<PostsPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [posts, setPosts] = useState<Record<string, Post | null>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [why, setWhy] = useState<Why | null>(null);
   const [snippets, setSnippets] = useState<Record<string, string>>({});
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [listed, setListed] = useState<Listed | null>(null);
+  const [counted, setCounted] = useState<Counted | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [thread, setThread] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
@@ -73,11 +72,30 @@ export function App({ config, service, bluesky, me }: {
     }
   }, [bluesky, fail]);
 
+  const readChannels = useCallback(async () => {
+    try {
+      const read = await service.channels();
+      setChannels(read);
+      setKey(now => (now && read.channels.some(c => c.key === now) ? now : read.channels[0]?.key ?? null));
+    } catch (e) {
+      fail('The service didn’t give the channels', e);
+    }
+  }, [service, fail]);
+
+  useEffect(() => {
+    void readChannels();
+  }, []);
+
+  const channel = channels?.channels.find(c => c.key === key) ?? null;
+
   const load = useCallback(async (more: boolean) => {
+    if (!key) {
+      return;
+    }
     const turn = ++loaded.current;
     setLoading(true);
     try {
-      const read = await service.feed(view, unmarkedOnly, more ? page?.cursor : null);
+      const read = await service.posts(key, view, unmarkedOnly, more ? page?.cursor : null);
       if (turn !== loaded.current) {
         return;
       }
@@ -87,18 +105,18 @@ export function App({ config, service, bluesky, me }: {
       }
       void hydrate(read.posts.map(p => p.post));
     } catch (e) {
-      fail('The service didn’t give the feed', e);
+      fail('The service didn’t give the channel’s posts', e);
     } finally {
       if (turn === loaded.current) {
         setLoading(false);
       }
     }
-  }, [service, view, unmarkedOnly, page?.cursor, hydrate, fail]);
+  }, [service, key, view, unmarkedOnly, page?.cursor, hydrate, fail]);
 
   useEffect(() => {
     setPage(null);
     void load(false);
-  }, [view, unmarkedOnly]);
+  }, [key, view, unmarkedOnly]);
 
   // Another account sees its own likes, reposts and follows on the same posts.
   useEffect(() => {
@@ -113,11 +131,11 @@ export function App({ config, service, bluesky, me }: {
   // Beside the selected post: why it scored as it did, and its author.
   useEffect(() => {
     setWhy(null);
-    if (!selected) {
+    if (!selected || !key) {
       return;
     }
     let current = true;
-    service.why(selected).then(async read => {
+    service.why(key, selected).then(async read => {
       if (!current) {
         return;
       }
@@ -134,12 +152,12 @@ export function App({ config, service, bluesky, me }: {
   const author = post?.author.did ?? null;
   useEffect(() => {
     setProfile(post?.author ?? null);
-    setListed(null);
+    setCounted(null);
     if (!author) {
       return;
     }
     let current = true;
-    service.account(author).then(read => current && setListed(read)).catch(e => current && fail('The service didn’t give the follow list', e));
+    service.account(author).then(read => current && setCounted(read)).catch(e => current && fail('The service didn’t give the account’s counts', e));
     bluesky.reader.getProfile({ actor: author }).then(read => current && setProfile(read.data)).catch(() => {});
     return () => { current = false; };
   }, [author, version]);
@@ -221,10 +239,10 @@ export function App({ config, service, bluesky, me }: {
   /** A training mark: private, kept by our service, and never an act on Bluesky. */
   const mark = async (uri: string, to: Mark) => {
     const was = page?.posts.find(p => p.post === uri)?.mark ?? null;
-    if (!page || was === to || !me.canChange) {
+    if (!page || !key || was === to || !me.canChange) {
       return;
     }
-    const set = (value: Mark, agreement?: FeedPage['agreement']) => setPage(now => now && {
+    const set = (value: Mark, agreement?: PostsPage['agreement']) => setPage(now => now && {
       ...now,
       agreement: agreement ?? now.agreement,
       posts: now.posts.map(p => (p.post === uri ? { ...p, mark: value } : p)),
@@ -232,7 +250,7 @@ export function App({ config, service, bluesky, me }: {
     });
     set(to);
     try {
-      const kept = await service.mark(uri, to);
+      const kept = await service.mark(key, uri, to);
       set(kept.mark, kept.agreement);
     } catch (e) {
       set(was);
@@ -240,15 +258,14 @@ export function App({ config, service, bluesky, me }: {
     }
   };
 
-  const changeList = async (run: () => Promise<Listed>) => {
-    setBusy(true);
-    try {
-      setListed(await run());
-    } catch (e) {
-      fail('The follow list wasn’t changed', e);
-    } finally {
-      setBusy(false);
+  const saveChannel = async (to: Definition) => {
+    if (!key) {
+      return;
     }
+    await service.setChannel(key, to);
+    setEditing(false);
+    await readChannels();
+    void load(false);
   };
 
   // The keys: J and K move, M and L mark, U takes a mark back, R replies, O opens the thread.
@@ -329,7 +346,14 @@ export function App({ config, service, bluesky, me }: {
       </header>
 
       <main class="main">
-        <h1 class="title-xl">{current.name}</h1>
+        <div class="heading">
+          <h1 class="title-xl">{channel?.name ?? 'Channels'}</h1>
+          {channels && channels.channels.length > 1 ? (
+            <select aria-label="Channel" value={key ?? ''} onChange={e => setKey((e.target as HTMLSelectElement).value)}>
+              {channels.channels.map(c => <option key={c.key} value={c.key}>{c.name}</option>)}
+            </select>
+          ) : null}
+        </div>
         <p class="quiet lead">{current.about}</p>
         <div class="bar">
           <nav aria-label="Views" class="tabs">
@@ -355,7 +379,8 @@ export function App({ config, service, bluesky, me }: {
 
         <div class="columns">
           <section aria-label="Posts" class="posts">
-            {page && !page.scoring ? <div class="strip">This copy of the service has no scoring model, so no post has a score.</div> : null}
+            {channels && !channels.scoring ? <div class="strip">This copy of the service has no scoring model, so it scores no posts.</div> : null}
+            {channels && channels.scoring && !channel ? <div class="strip">The service has no channel yet. It makes the first within a minute of starting.</div> : null}
             {agreement ? (
               <div class="strip">
                 <span>{marked ? `The scoring agrees with ${agreement.lessLeftOut + agreement.moreKept} of the ${marked} marked posts.` : 'No post is marked yet.'}</span>
@@ -363,10 +388,10 @@ export function App({ config, service, bluesky, me }: {
                 {marked ? <span class="small quiet">{agreement.lessLeftOut} of {agreement.markedLess} Less · {agreement.moreKept} of {agreement.markedMore} More</span> : null}
               </div>
             ) : null}
-            {!page && loading ? <p class="quiet">Reading the feed…</p> : null}
+            {!page && loading ? <p class="quiet">Reading the channel…</p> : null}
             {page && !page.posts.length ? <p class="quiet">No posts here{unmarkedOnly ? ' that aren’t marked' : ''}.</p> : null}
             {page?.posts.map(item => (
-              <FeedPost
+              <ChannelPost
                 key={item.post} item={item} post={posts[item.post]} selected={item.post === selected} acts={acts} busy={busy}
                 canMark={me.canChange} onSelect={() => setSelected(item.post)} onMark={to => void mark(item.post, to)} />
             ))}
@@ -375,14 +400,8 @@ export function App({ config, service, bluesky, me }: {
 
           <aside class="side">
             {entry ? <WhyPanel why={why} snippets={snippets} about={post ? recordOf(post).text.slice(0, 80) || 'a post without words' : '…'} /> : null}
-            {profile ? (
-              <AccountPanel
-                profile={profile} listed={listed} canChange={me.canChange} acting={acting?.handle ?? null} busy={busy}
-                onList={() => void changeList(() => service.follow(profile.did))}
-                onUnlist={() => void changeList(() => service.unfollow(profile.did))}
-                onKind={kind => void changeList(() => service.follow(profile.did, kind))}
-                onFollow={followOnBluesky} />
-            ) : null}
+            {profile ? <AccountPanel profile={profile} counted={counted} acting={acting?.handle ?? null} busy={busy} onFollow={followOnBluesky} /> : null}
+            {channel ? <ChannelPanel channel={channel} canChange={me.canChange} onEdit={() => setEditing(true)} /> : null}
             <dl class="keys" aria-label="Keys">
               {[['J', 'next'], ['K', 'previous'], ['M', 'more'], ['L', 'less'], ['U', 'undo'], ['R', 'reply'], ['O', 'open thread']].map(([key, does]) => (
                 <div key={key}><dt><kbd>{key}</kbd></dt><dd>{does}</dd></div>
@@ -400,12 +419,13 @@ export function App({ config, service, bluesky, me }: {
       {thread ? (
         <Thread uri={thread} reader={bluesky.reader} acts={{ ...acts, thread: undefined }} busy={busy} version={version} onClose={() => setThread(null)} onOpen={setThread} />
       ) : null}
+      {editing && channel ? <ChannelEditor channel={channel} onSave={saveChannel} onClose={() => setEditing(false)} /> : null}
       {adding ? <AddAccount bluesky={bluesky} onClose={() => setAdding(false)} /> : null}
     </div>
   );
 }
 
-function FeedPost({ item, post, selected, acts, busy, canMark, onSelect, onMark }: {
+function ChannelPost({ item, post, selected, acts, busy, canMark, onSelect, onMark }: {
   item: Entry; post: Post | null | undefined; selected: boolean; acts: Acts; busy: boolean; canMark: boolean;
   onSelect: () => void; onMark: (to: Mark) => void;
 }) {
@@ -416,12 +436,11 @@ function FeedPost({ item, post, selected, acts, busy, canMark, onSelect, onMark 
   return (
     <article id={`post-${item.post}`} class={`card post ${selected ? 'selected' : ''}`} aria-current={selected ? 'true' : undefined} onClick={onSelect}>
       <div class="post-main">
-        {item.repost ? <div class="reposted small quiet"><Icon name="repeat" size={16} />Reposted by {item.by.name || `@${item.by.handle ?? item.by.did}`}</div> : null}
         {post === undefined ? <p class="quiet">Reading the post from Bluesky…</p> : null}
         {post === null ? <p class="quiet">Bluesky no longer has this post.</p> : null}
         {post ? (
           <>
-            <Head post={post} right={<span class="chip">{kindName(item.by.kind)}</span>} />
+            <Head post={post} right={<span class="chip">{gateName(item.why)}</span>} />
             <Body post={post} />
             <Actions post={post} acts={acts} busy={busy} />
           </>
@@ -439,8 +458,8 @@ function FeedPost({ item, post, selected, acts, busy, canMark, onSelect, onMark 
           <span class="small quiet">Marked {item.mark === 'more' ? 'More' : 'Less'}. <button class="link" onClick={stop(() => onMark(null))}>Undo</button></span>
         ) : null}
         <span class="grow" />
-        {item.score != null ? <span class="value quiet strong">{score(item.score)}</span> : null}
-        <span class="chip">{VERDICTS[item.verdict]}</span>
+        <span class="small quiet">Score <span class="value strong">{score(item.score)}</span></span>
+        <span class="small quiet">Closeness <span class="value strong">{item.closeness.toFixed(2)}</span></span>
       </div>
     </article>
   );

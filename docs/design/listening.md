@@ -1,26 +1,30 @@
-# Listening: the post archive, the Euthyna Feed and its scoring
+# Listening: the post archive, the tallies and the channels
 
-*2026-12-12. The first step of listening on Bluesky.*
+*2026-12-16. Listening on Bluesky. This replaces the Euthyna Feed and its
+follow list, which were the first step and are gone.*
 
 ## What this is for
 
-Three things, all built from one reading of Bluesky's public stream of posts:
+A **channel** is the discourse on one topic: the posts, from anyone on
+Bluesky, that are about it. A person and an agent read the same channel and
+correct it the same way. The first channel is the legislative agenda: what
+Congress's agenda is, and what people say it should and shouldn't be.
+
+Four things are built from one reading of Bluesky's public stream of posts:
 
 - **An archive of the public posts in English**, kept for seven days, so a
   question nobody had thought of when a post was written can still be
   answered from it.
-- **The Euthyna Feed**, a real Bluesky feed, opened in the Bluesky app like
-  any other, that shows the posts of the accounts on a follow list we keep.
+- **A tally for each account**: how it posts and what answers it draws.
+- **A gate**: the tallies say whose posts are worth reading closely, since
+  the stream is sixty posts a second and reading each closely costs more
+  than the service has.
+- **The channels**: each post through the gate is scored against every
+  channel, and kept, as a pointer, where it comes near one.
 
-- **A score for each post on the feed**, saying whether the post is like
-  what the feed is for, and a second feed, **Euthyna Not**, of the posts the
-  scoring leaves out.
-
-The feed is the followed accounts' posts in the order they were made, less
-the ones the scoring leaves out, which Euthyna Not shows instead. The
-Bluesky app reports what a viewer does with the posts of both feeds,
-including "show more like this" and "show less like this"; the service keeps
-those signals, and the scoring learns from them.
+Nobody chooses the accounts. An account's posts are read because of how it
+posts, which the service sees for itself, and a channel can be made for any
+topic without changing who is read.
 
 ## Reading the stream
 
@@ -39,7 +43,7 @@ That is about 60 posts a second.
   three failures in a row the service moves to the next one, and resumes ten
   seconds earlier than its place, since the hosts' clocks aren't the same.
 - **A repeated event does no harm.** A post replayed after a resume is not
-  archived twice, and a post is on the feed once.
+  archived twice or counted twice, and scoring it twice changes nothing.
 
 One replica reads the stream. Two would both write the archive.
 
@@ -77,9 +81,8 @@ The archive keeps a post when:
   whatever else it is tagged with; or
 - **it has no tag**: no `langs`, or an empty one.
 
-A post tagged only with other languages is not archived. This is fixed in
-the code, not a setting. It decides the archive only: a followed account's
-post goes on the feed and is scored whatever its language.
+A post tagged only with other languages is not archived, counted or scored.
+This is fixed in the code, not a setting.
 
 The tag is a declaration, not a reading of the words, so the archive holds
 some posts that aren't English and lacks some that are.
@@ -114,248 +117,151 @@ The archive is collected social media. None of it goes in this repository or
 in a workflow's log, and the service logs counts and fault names, never an
 event.
 
-## The follow list
+## The tallies
 
-The follow list is a table in the service's database: an account's DID, its
-handle and name when it was added, when, and its [kind](#which-accounts-it-applies-to).
-It is not our Bluesky account's
-follows. Adding to it follows nobody, the accounts aren't told, and nobody
-on Bluesky can read it.
+For every account whose posts are kept, the service holds seven numbers in
+memory:
 
-| The agent asks | Tool | Role |
-|---|---|---|
-| Who is on the list? | `follow_list` | `Social.Read` |
-| Is the feed working? | `feed_status` | `Social.Read` |
-| What does the scoring leave out, and why? | `scored_posts` | `Social.Read` |
-| Add these accounts | `add_to_follow_list` | `Social.Posts.Write` |
-| Say what kind of account these are | `set_account_kind` | `Social.Posts.Write` |
-| Take these accounts off | `remove_from_follow_list` | `Social.Posts.Write` |
-| Publish a feed, or rename it | `publish_feed` | `Social.Posts.Write` |
-| Say what the feed is for | `set_feed_topic` | `Social.Posts.Write` |
-
-`add_to_follow_list` takes up to 100 handles, profile URLs or DIDs, and the
-kind they are, looks
-each up on Bluesky, and answers with the accounts added, the ones already
-there, and the names Bluesky doesn't know. The reader picks up a change to
-the list within 30 seconds; a call to either tool on this replica applies it
-at once.
-
-## What goes on the feed
-
-As each event arrives, the service checks it against the list:
-
-| Event | On the feed when |
+| Count | What adds to it |
 |---|---|
-| A post, including a quote post | Its author is on the list. |
-| A reply | Its author is on the list, and it answers the author's own post or a post by another account on the list. |
-| A repost | The account reposting is on the list. The feed shows the original post, marked as reposted by that account. |
-| A deleted post | It comes off the feed. |
-| An undone repost | The post it put on the feed comes off. |
+| Posts | Each post kept. |
+| Its own | Each of those that isn't a reply to another account. |
+| Linked | Each that carries a link: a link card, or else a link in its words. |
+| Main site, and its votes | The site most of its links go to. |
+| Responses | Each reply to, quote of and repost of its posts by another account. |
 
-Replies to accounts that aren't on the list are left out: without the post
-they answer, they read as half a conversation.
+and the time of the last change.
 
-A post is on the feed once. If two followed accounts repost it, or one
-reposts what another wrote, the first appearance stands.
+- **Counts fade.** Before a count is added to, it is multiplied by a half
+  for every 14 days since it last changed. A post from two weeks ago counts
+  half, one from a month ago a quarter. There is no window to slide and no
+  history to keep: an account that changes how it posts changes its tally
+  over a few weeks, and one that stops is forgotten.
+- **The main site is a running majority.** A link to the main site adds a
+  vote and a link anywhere else takes one away; with no votes left, the next
+  link's site becomes the main one. The share of links that go to the main
+  site is read from the votes: (votes / linked + 1) / 2. It needs no list of
+  every site an account has linked to.
+- **A response is counted for the account answered**, whoever answers. A
+  reply or quote in another language isn't counted; a repost carries no
+  language and is.
+- **An account gone quiet is forgotten**: no change for two days, and fewer
+  than two posts and two responses left after fading. Most accounts post
+  once and never again, and this keeps the tallies to the accounts that
+  matter. A day's posts come from about 430,000 accounts, whose tallies take
+  a few tens of megabytes.
 
-The feed holds pointers, not posts: for each entry, the post's address, who
-put it there, the repost's address if there is one, and the time. Entries
-older than seven days are dropped. Taking an account off the list takes its
-entries off the feed. An account's posts from before it was added don't
-appear: the feed starts from when the account joined the list.
+The tallies are worked in memory, because every post and repost changes one
+and the stream is fast. They are saved to Postgres each time an archive file
+is written, about every five minutes, and only the tallies that changed in
+that time are written. The save carries the time of the last event counted,
+in the same transaction. After a restart the service loads the tallies and
+the stream replays from the last archive file; an event at or before the
+saved time has been counted and is not counted again. So a restart neither
+loses a count nor doubles one. Moving to another Jetstream host can count a
+few seconds twice, since the hosts' clocks differ.
 
-## Serving the feed to Bluesky
+The tallies start empty and take about two weeks to settle. They aren't
+filled from the archive.
 
-A Bluesky feed is a record on an account that names a service; the app asks
-that service for a list of post addresses and fetches and draws the posts
-itself. The service answers at four addresses:
+## The gate
 
-| Address | What it answers |
+A post is sent to be scored when its author's tally, with the post counted
+in it, says one of two things, or when the post is drawn:
+
+| Why | When |
 |---|---|
-| `/.well-known/did.json` | Who the service is on Bluesky's network: `did:web:` and its own hostname, serving feeds at that hostname. |
-| `/xrpc/app.bsky.feed.describeFeedGenerator` | The two feeds it serves: the Euthyna Feed and [Euthyna Not](#euthyna-not). |
-| `/xrpc/app.bsky.feed.getFeedSkeleton` | A page of the feed asked for: post addresses newest first, each repost with its reason, and a cursor for the next page. |
-| `/xrpc/app.bsky.feed.sendInteractions` | Nothing. It is where the app brings what viewers did with the feed's posts. See [Signals](#signals). |
+| **Publisher** | At least 10 posts, at least 70% of them its own, at least 50% with a link, and at least 70% of its links to one site. |
+| **Attention** | At least 25 responses a day. |
+| **Draw** | Neither, and the post is one of 1 in 50 chosen by a hash of its address. |
 
-A page is read from the database when it is asked for, so a post appears on
-the feed as soon as it has been heard. The cursor is the time and number of
-the last entry on the page, so scrolling back is stable while new posts
-arrive at the top. A page is up to 100 entries, 50 unless asked.
+- The gate knows nothing of any topic. It asks how an account posts, never
+  what about, so it doesn't decide in advance what a channel will find.
+- "Publisher" is the shape of an account that posts what it publishes: a
+  newsroom, a magazine, a blog, an agency, and also a weather service or a
+  bot. The scoring sorts those out.
+- Responses a day is the faded count divided by the days the counting has
+  run, weighted as the counts are, so it is a rate from the first day.
+- The draw is why an account nobody has heard of can turn up in a channel,
+  and it gives a measure of what the gate misses. The same post is always
+  drawn or always not.
+- A reply to another account isn't scored: without the post it answers its
+  words say too little. A reply to the author's own post, a thread, is.
+- A post with fewer than 25 characters to read isn't scored.
 
-### Who it shows posts to
+The thresholds are settings, under `Listening:Gate`.
 
-The feed's name and description are public, as every feed's are. Its posts
-are shown only to the viewers named in the `Listening:FeedViewers` setting, a
-list of handles or DIDs that the deploy takes from the `FEED_VIEWERS`
-variable of the GitHub environment. It is not in this repository.
+By the archive's posts of 2026-12-15, counted from empty tallies, the gate
+sends about 265,000 posts a day to be scored, three a second: about 208,000
+from publishers, 37,000 from accounts that draw attention and 21,000 from
+the draw. The archive holds no reposts, so the count for attention is low,
+and tallies that have settled will name more publishers.
 
-Bluesky sends each request with a token signed by the viewer's own account
-key, saying who is asking and that it is asking this service for a feed. The
-service checks the signature against the key in the viewer's DID document
-(both of the network's curves, secp256k1 and P-256), the audience, the
-expiry, and the call it is for. A request with no token, a token that
-doesn't check, or a viewer who isn't named gets an empty feed, not an error.
-With no viewers set, everyone gets an empty feed.
+## Channels
 
-### Signals
+A channel is data, kept in Postgres: a key, a name, and a definition.
 
-The feed's record says the service accepts interactions. For a feed that
-says so, the Bluesky app adds "Show more like this" and "Show less like
-this" to a post's menu, and reports what viewers do with the feed's posts to
-the service in batches. The service keeps every one:
+- **Sentences that say what belongs**, and **sentences that say what
+  doesn't**: plain English, up to twelve of each.
+- **A line**: the score a post needs. It starts at 0.
+- **A closeness**: how near a post must be to what belongs. It starts at
+  0.3.
 
-| Event | The viewer |
-|---|---|
-| `requestMore`, `requestLess` | Chose "Show more like this" or "Show less like this". |
-| `interactionSeen` | Had the post on screen. |
-| `clickthroughItem`, `clickthroughAuthor`, `clickthroughReposter`, `clickthroughEmbed` | Opened the post, its author, the account that reposted it, or what it embeds. |
-| `interactionLike`, `interactionRepost`, `interactionReply`, `interactionQuote`, `interactionShare` | Liked, reposted, replied to, quoted or shared the post. |
-| `interactionFollow` | Followed the post's author. |
-| `interactionUnspecced` | Did something the app defines for itself. |
-
-Marks also come from the [Social Desk](social-desk.md), where a person marks
-posts by hand. It writes `requestMore` and `requestLess` as the viewer
-`entra:<the person's object id>`, and `markCleared` when a mark is taken
-back. A post whose latest mark is cleared is no longer an example.
-
-Bluesky can add events. Any event named the way these are is kept under its
-name, so a new one isn't lost before the service knows what it means.
-
-For each signal the service keeps the viewer's DID, the post's address, the
-event, where the app says it happened (in the feed, or in a thread opened
-from it), and the time the service received it. The app can attach a payload
-to an event; that isn't kept.
-
-- A signal is kept only from a viewer the feed shows posts to, checked the
-  same way: a token the viewer's account signed, for this service and for
-  this call. Anyone else gets the same empty answer, and nothing of theirs is
-  kept.
-- Signals are kept as they come. A post seen twice is two signals, and a
-  "less" after a "more" leaves both, in order.
-- A signal outlives the post's seven days on the feed, and the account's
-  place on the follow list: it is about the post, not the feed. Nothing
-  deletes a signal.
-- A batch that names a feed other than the service's two is not kept. A
-  signal given on Euthyna Not counts as one given on the feed does.
-- A batch over 256 KB is refused.
-
-The signals are a record of what named people looked at and did. They stay
-in the database: none goes in this repository or a log.
-
-The signals change nothing on the feed, which is still every followed
-account's posts in order. They are what the [scoring](#scoring) learns from.
-`feed_status` counts them by event, which is how to tell that the app is
-sending them; no tool reads them one by one.
-
-### Publishing
-
-`publish_feed` writes a feed's record on our Bluesky account: the Euthyna
-Feed's, or with `feed` set to `not`, Euthyna Not's. The record has a name
-(up to 24 characters) and a description (up to 300), pointing at the
-hostname the tool was called on and saying the service accepts
-interactions. It replaces the record if there is one, so
-it also renames the feed, and repoints it if the service's hostname changes.
-Publishing is public and in our name: an agent calls it only with words a
-person has agreed to.
-
-`feed_status` reports whether the reader is connected and how far behind it
-is, when the archive was last written, how many accounts and posts the feed
-has, how many viewers are set, how many signals are kept by event, and
-for each of the two feeds whether Bluesky has the record, can reach the
-service it names, and has been told the service accepts interactions. A
-record published before the service took signals doesn't say so until it is
-published again. It also reports the scoring: see [below](#what-the-tools-show).
-
-## Scoring
-
-Some followed accounts post on everything. A news service's posts are partly
-about Congress and partly about sport, and a rule written for one publisher's
-links or one account's habits would have to be written again for the next.
-So the scoring has one mechanism for every account, and it goes by examples,
-not rules.
-
-### Which accounts it applies to
-
-An account is followed for one of two reasons, and its kind says which.
-
-| Kind | Followed for | The scoring |
-|---|---|---|
-| `member`: a sitting member of Congress | Who it is. | Never leaves its posts out. |
-| `committee`: a committee or party caucus of Congress | Who it is. | Never leaves its posts out. |
-| `news` | What its posts say. | Applies. |
-| `organisation`: a party organisation, an advocacy group | What its posts say. | Applies. |
-| `other`: any account not sorted yet | What its posts say. | Applies. |
-
-That a post is a legislator's is not something the scoring could learn: it
-reads a post's words and never its author. So the kind decides first. What
-a member or a committee posts or reposts is on the feed whatever it scores,
-and is never on Euthyna Not.
-
-Every post is still scored, whoever put it on the feed, and a viewer's mark
-on any post is an example, in both directions. A mark means the post is on
-or off the feed's topic by what it says, so a member's post about a vote
-teaches the scoring as well as a news story about it does.
-
-`set_account_kind` changes the kind of accounts already on the list, and
-takes effect at once for the posts already on the feed.
+With no channel kept, the service makes the first: `legislative-agenda`,
+with the sentences in `Channels.cs`. A channel's sentences, line and
+closeness are changed on the Social Desk.
 
 ### How a post is scored
 
-1. **The post's words become a vector.** An embedding model turns a text into
-   384 numbers, so that texts about the same thing come out close together.
-   The words read are what the author wrote, the title and description of
-   the link the post carries, the descriptions of its images, and the words
-   of a post it quotes. A news post is often a few words and a link, and the
-   link's card says what the story is, whoever the publisher.
-2. **The vector is compared with examples.** There are examples of what
-   belongs on the feed and examples of what doesn't. The three closest of
-   each kind are taken.
-3. **The score is the difference**: how close the post is, on average, to its
-   three nearest belonging examples, less how close it is to its three
-   nearest examples of what doesn't belong. Over zero, the post is more like
-   what the feed is for. Under the line, which is zero unless changed, the
-   scoring would leave it out.
+1. The model turns the post's words into a vector, a list of 384 numbers,
+   so that texts about the same thing come out close together.
+2. For each channel, the vector is compared with the channel's examples of
+   what belongs and of what doesn't. **Closeness** is the average
+   similarity to the three nearest examples of what belongs. The **score**
+   is closeness less the same average over what doesn't belong.
+3. The post is **in the channel** when its score is at or over the line and
+   its closeness is at or over the channel's. It is **just outside** when
+   it is short of either by no more than 0.05.
+4. A post that is neither, for every channel, is dropped: nothing of it is
+   kept.
 
-A post Bluesky no longer has, or one with no words, has no score, and is
-never counted as left out.
+Both numbers are needed. Nearly everything that passes the gate is about
+something else, and is as far from what belongs as from what doesn't: its
+score is near zero either way, and only its closeness says it is nowhere
+near. The score then decides among the posts that are near.
+
+A post's words are what its author wrote, the title and description of its
+link card, and the descriptions of its pictures. All of that is in the post
+as the stream carries it, so scoring a post asks nothing of Bluesky. The
+words of a post it quotes aren't in it, and aren't read.
 
 ### The examples
 
-There are two kinds.
+A channel's examples are its sentences and the posts people marked:
 
-- **The topic**: sentences in plain words, some describing what belongs and
-  some describing what doesn't. They are where the scoring starts, before
-  any viewer has said anything. `set_feed_topic` replaces them, and can move
-  the line. Each sentence says what a thing is ("Sports: games, scores, teams
-  and players"), never what it isn't: to the model, "nothing to do with
-  Congress" is a sentence about Congress.
-- **The posts viewers marked.** A post a viewer chose "Show less like this"
-  on is an example of what doesn't belong. A post they chose "Show more like
-  this" on, or liked, reposted, replied to, quoted or shared, is an example
-  of what belongs. What was chosen from the menu decides, the later choice
-  if there are two, whatever else the viewer did with the post. Seeing a
-  post, or opening it, makes it no example.
+- **More** on a post says it belongs in the channel.
+- **Less** says it doesn't.
 
-There is no training step. A mark is an example as soon as it is given, and
-counts from the next post scored. As marked posts accumulate they matter more
-than the topic's sentences, because a post is usually closer to another post
-than to a description.
+A mark is kept as it was made, with who made it and when, and the latest
+mark on a post decides. A mark taken back leaves the post no example. A
+marked post is an example by its vector, which the service holds, so only a
+post the service kept can be marked.
 
-A post's own mark is never among the examples it is scored against, so a
-score always says what the scoring would have made of the post unprompted.
+After a mark, or a change to a channel's sentences, the channel's kept posts
+are scored again, a few hundred at a time. Posts that were dropped as nowhere
+near are not read again: a change reaches them only as new posts arrive.
 
-Every viewer's marks go into one set of examples, for every account's posts.
-That fits what a mark is taken to mean: this post doesn't belong on the feed,
-whoever posted it.
+**Agreement** is how the scoring does on the marked posts, each scored as if
+its own mark hadn't been made: of the posts marked Less, how many it leaves
+out, and of those marked More, how many it puts in.
 
 ### When it happens
 
-Every few seconds the service looks for posts on the feed with no score, asks
-Bluesky for them, and scores them. One path covers posts, reposts, and the
-posts that were on the feed before the scoring existed or while the service
-was restarting. A post's score is the one it was given when it arrived:
-later marks change the scores of later posts, not of that one. When the topic
-changes, the posts already scored are scored again, over a few minutes.
+One worker scores posts in the order the gate sends them, fifty at a time.
+Before the reader's place in the stream moves past an archive file, it waits
+for the posts sent from that file to be scored and kept, so a restart loses
+none of them. If more are waiting than `ScoringQueue` (5,000), new ones are
+passed over and counted, and `listening_status` says so.
 
 ### The model
 
@@ -370,84 +276,52 @@ No request leaves the service to score a post, and there is no charge by use.
 - **It is data, not a program.** An ONNX file describes arithmetic for the
   runtime to carry out.
 - **Without it nothing is scored.** A copy of the service with no model
-  file, as on a laptop, serves the feed as before, and so does one where the
-  model fails to load.
-- **A post takes about 8 ms** on one core, and the service has a quarter of
-  one. The followed accounts post a few times a minute.
-
-### Euthyna Not
-
-A second feed, served by the same service to the same viewers, of the posts
-scored under the line that an account the scoring applies to put on the
-feed, newest first. It is how a person sees what the scoring
-leaves out without reading scores: if the posts there are the noise, the
-scoring is working. A "Show more like this" on a post there is the correction
-for a post that shouldn't be: it makes the post an example of what belongs.
-
-A post is on Euthyna Not by the score it was given. Marking it doesn't move
-it; the mark shows in the posts that follow. A post waiting for its score is
-on the feed and not on Euthyna Not.
-
-### Filtering
-
-The feed leaves out exactly the posts Euthyna Not shows. That is the
-`Listening:Filtering` setting, on unless the deployment says otherwise; no
-tool changes it. Off, every post is on the feed whatever its score, and
-Euthyna Not shows what the scoring would leave out. Leaving a post out
-deletes nothing: it is still scored, still on Euthyna Not, and back on the
-feed when its score rises.
-
-- **A post with no score is kept.** One waiting to be scored, one with no
-  words and one from a copy of the service with no model are all on the
-  feed. A post can so be on the feed for a few seconds before its score
-  takes it off.
-- **The kinds that are always in stay in.** A member's or a committee's post
-  is on the feed whatever it scores.
-- **The marks correct both ways.** "Show less like this"
-  on the feed marks a post the scoring wrongly kept, and "Show more like
-  this" on Euthyna Not marks one it wrongly left out.
-
-### What the tools show
-
-`feed_status` reports, under `scoring`: how many of the feed's posts are
-scored, waiting, without anything to score, and under the line; the topic's
-sentences and the line; how many marked posts are examples of each kind; and
-the agreement.
-
-**The agreement** is the measure of whether the scoring is good enough to
-filter with. For every marked post, the service scores it as if its own mark
-hadn't been given, and counts: of the posts marked as not belonging, how many
-the scoring would have left out; of the posts marked as belonging, how many
-it would have kept. Both counts near their totals, over enough marks, is the
-case for switching filtering on.
-
-`scored_posts` lists the feed's newest posts that are left out (or
-kept, or all), each with its address on Bluesky, the account that put it on
-the feed, its score, and the examples it is closest to now: a sentence of
-the topic, or the address of a marked post. The closest examples are the
-reason for a score. The tool returns no post's words.
+  file, as on a laptop, reads the stream, writes the archive and keeps the
+  tallies, and has no channels. So does one where the model fails to load.
+- **A post takes about 9 ms** on one core, and the service has a quarter of
+  one. The gate sends it about three posts a second.
 
 ### What is kept
 
-For each post on the feed: its address, the model's name, its vector, its
-score and when it was scored. Not its words. A vector is dropped when its
-post leaves the feed, unless a viewer marked the post: an example is kept as
-long as its signal is. The topic is kept as its sentences and their vectors.
+For each post in a channel or just outside one: its address, its author's
+DID, its time, why the gate sent it, the model's name, its vector, and its
+score and closeness for each channel it came near. Not its words: a page
+that shows a channel reads each post from Bluesky, so a post its author
+deleted is gone from the page too.
+
+Kept posts are dropped after seven days, unless someone marked them: an
+example is kept as long as its mark is.
+
+## What the tool shows
+
+`listening_status` is the one tool, and it reads. It says whether the
+stream is being read and how far behind, when the archive was last written,
+how many accounts have a tally and since when, how many posts the gate has
+sent and why, what the scoring has done with them, and for each channel its
+sentences, its line and closeness, how many posts are in it and just
+outside it, and the agreement.
+
+## The feeds that were here
+
+The service used to serve two Bluesky feeds, Euthyna and Euthyna Not. Their
+records on our Bluesky account are deleted by the service when it starts,
+for each key in `Listening:RetiredFeeds`, and the service no longer answers
+Bluesky's requests for a feed.
 
 ## Storage
 
 | Where | What |
 |---|---|
 | Blob container `jetstream` | The archive. |
-| Postgres `follow_list` | The accounts followed. |
-| Postgres `feed_entries` | The pointers on the feed, at most seven days of them. |
-| Postgres `feed_signals` | What viewers did with the feed's posts, a row for each signal. |
-| Postgres `post_scores` | Each scored post's vector and score. |
-| Postgres `feed_topic` | What the feed is for: the topic's sentences, their vectors and the line. |
-| Postgres `listening_state` | The reader's place in the stream. |
+| Postgres `account_tallies` | Each account's tally. |
+| Postgres `channels` | Each channel's name and definition, with its sentences' vectors. |
+| Postgres `scored_posts` | Each kept post: who wrote it, when, why it was scored, and its vector. |
+| Postgres `channel_posts` | Each kept post's score and closeness for a channel. |
+| Postgres `channel_marks` | The marks, a row for each as it was made. |
+| Postgres `listening_state` | The reader's place in the stream, and how far the tallies have counted. |
 
-The firehose never passes through Postgres. Only the followed accounts'
-entries are written there, a few rows a minute at most.
+The firehose never passes through Postgres. A few thousand tallies are
+written every five minutes, and a few thousand posts a day are kept.
 
 ## Settings
 
@@ -456,62 +330,77 @@ deployment sets:
 
 | Setting | Meaning |
 |---|---|
-| `Enabled` | Whether this copy reads the stream. Off in tests. |
+| `Enabled` | Whether this copy reads the stream and scores. Off in tests. |
 | `ArchiveContainer` | The container's URL. A `file://` folder on a laptop; unset, posts are read and not kept. |
-| `FeedViewers` | Who the feed shows posts to. |
-| `Filtering` | Whether the feed leaves out the posts scored under the line. On unless set to `false`. |
 | `ModelFolder` | Where the embedding model's files are. The image has them in `model`, beside the service. |
-
-Scoring runs where `Enabled` is on and the model is there.
+| `RetiredFeeds` | The keys of feed records to delete from our Bluesky account at start. |
 
 ## Checked
 
-Run locally against the live stream and a Postgres 17, on 2026-12-12:
+On 2026-12-16, locally.
 
-- Posts arrived at about 60 a second, about 1,000 bytes each, and compressed
-  to between a third and a quarter of that.
-- Over ten files and a restart of the service, every post was in order and
-  none was repeated.
-- Posts by accounts put on the list appeared as feed entries within seconds.
-- The service used about 2% of one core.
+**The archive's posts of 2026-12-15, replayed through the tallies, the gate
+and the scoring**, with the model:
 
-Not checked until it is deployed: writing to the blob container with the
-managed identity, and the feed as the Bluesky app draws it.
+- 2.5 million posts were kept and counted, from 435,000 accounts, in half a
+  minute. The tallies took a few tens of megabytes.
+- The gate sent 266,000 of them to be scored, as [the gate](#the-gate) says.
+- Scoring took about 9 ms a post on one core.
+- Of 12,000 posts scored for the legislative agenda with its sentences as
+  the only examples, about 1 in 220 was in the channel and 1 in 80 just
+  outside it. Over a day that is about 1,200 posts in the channel and 3,400
+  beside it.
+- Read by eye, the posts with a closeness over about 0.33 were nearly all
+  about what Congress will or should take up. Between 0.30 and 0.33 more
+  than half were. Under 0.27 most were not. So the closeness starts at 0.3,
+  which lets in more than belongs: a wide first channel gives more to mark.
+- The posts that didn't belong were mostly the same subject somewhere else:
+  state legislatures and other countries' parliaments.
 
-Signals are tested against made-up requests in the shape of Bluesky's
-[`sendInteractions`](https://docs.bsky.app/docs/api/app-bsky-feed-send-interactions)
-schema. Not checked until deployed: that the app
-shows the two menu items on this feed, which events it sends, and that its
-requests reach the service signed as the tests assume.
+**The service against the live stream and a Postgres 17**, with the model:
 
-The scoring was run locally on 2026-12-12 with the model, a Postgres 17 and
-the live stream:
+- Posts tagged English or untagged arrived at about 34 a second. About
+  15,000 tallies changed in five minutes and were saved with each archive
+  file.
+- The service was stopped and started. It wrote its last file and saved its
+  tallies as it stopped, loaded 28,500 tallies as it started, and resumed
+  the stream from its place. Over four files and the restart, no post was
+  archived twice, none was out of order, and the stream had no gap. About 1
+  post in 60 shares its time, to the microsecond, with the one before it.
+- It used about 3% of one core and 260 MB.
 
-- 400 recent public posts by three news services were put on the feed, read
-  from Bluesky and scored within a minute, with no fault.
-- With only the topic's sentences as examples, about two thirds of those
-  posts scored under the line. By a rough check against keywords, about 19
-  in 20 posts on sport and entertainment were under it and about 17 in 20
-  posts naming Congress, the president or the courts were over it. The posts
-  under the line that weren't sport were mostly business, crime and other
-  countries' news.
-- The service started with the model inside the image it is deployed in,
-  held to the Container App's half a gibibyte and quarter of a core.
-- The tests run the real model where `SOCIAL_TEST_MODEL` names its folder,
-  as the workflow does, and a stand-in that counts words elsewhere.
+**The Social Desk's page**, in a browser, against stand-in answers from the
+service and real posts read from Bluesky: the two views, the marks, why a
+post is there, an account's counts, and changing a channel.
 
-Not checked until deployed: how much memory the service uses with the model
-loaded while it reads the stream and writes the archive, and how the scoring
-does against a viewer's own marks, which is what the agreement is for.
+The tests run the real model where `SOCIAL_TEST_MODEL` names its folder and
+a real Postgres where `SOCIAL_TEST_POSTGRES` names a database, as the
+workflow does, and stand-ins elsewhere.
+
+Not checked until deployed:
+
+- How much memory the service uses with the tallies of a few days in it.
+  The Container App has half a gibibyte.
+- Deleting the two feeds' records from our Bluesky account.
+- How the channel reads to a person, and how the scoring does against their
+  marks, which is what the agreement is for.
 
 ## Not built
 
+- An agent's tools for a channel: reading its posts, marking them, and
+  changing its sentences. Only the Social Desk does these.
+- Following a conversation out from a post in a channel: the replies to it
+  and the posts that quote it.
+- Letting a post join a channel late, when the attention it draws shows it
+  mattered.
+- Promoting an account because its posts keep landing in a channel.
+- Ranking a channel's posts, and the small set of accounts a channel's
+  discourse turns on.
+- Pinning an account into a channel or blocking it from one.
+- Counting distinct responders. Attention counts responses, so one account
+  answering many times counts each time.
+- Reading the words of a quoted post.
+- Scoring kept posts again when the model changes. A vector made by one
+  model can't be compared with another's.
+- Publishing a channel as a Bluesky feed.
 - Reading the archive through a tool. It is read from storage directly.
-- The agreement by kind of account, and switching filtering on for one kind
-  before another.
-- Ranking.
-- Weighting recent marks over old ones.
-- Scoring a post again when the model changes. A vector made by one model
-  can't be compared with another's.
-- A tool that reads the signals one by one.
-- Backfilling an account's earlier posts when it is added.

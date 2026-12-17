@@ -82,6 +82,57 @@ public static class PostgresSchema
         """
         alter table follow_list add column kind text not null default 'other';
         """,
+        // Channels take the place of the feed built on a follow list. What that feed held is not carried over.
+        """
+        drop table feed_signals;
+        drop table feed_entries;
+        drop table follow_list;
+        drop table post_scores;
+        drop table feed_topic;
+        create table account_tallies (
+            did text primary key,
+            posts real not null,
+            originals real not null,
+            linked real not null,
+            site text,
+            site_votes real not null,
+            responses real not null,
+            at_us bigint not null
+        );
+        create table channels (
+            key text primary key,
+            name text not null,
+            doc jsonb not null,
+            created_at timestamptz not null default now()
+        );
+        create table scored_posts (
+            post_uri text primary key,
+            author_did text not null,
+            at_us bigint not null,
+            why text not null,
+            model text not null,
+            vector real[] not null
+        );
+        create table channel_posts (
+            channel text not null,
+            post_uri text not null,
+            at_us bigint not null,
+            score real not null,
+            closeness real not null,
+            primary key (channel, post_uri)
+        );
+        create index channel_posts_order on channel_posts (channel, at_us desc, post_uri desc);
+        create index channel_posts_post on channel_posts (post_uri);
+        create table channel_marks (
+            id bigint generated always as identity primary key,
+            channel text not null,
+            post_uri text not null,
+            mark text not null,
+            by text not null,
+            at timestamptz not null
+        );
+        create index channel_marks_post on channel_marks (channel, post_uri, id desc);
+        """,
     ];
 
     /// <summary>
