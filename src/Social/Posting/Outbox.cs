@@ -380,7 +380,14 @@ public sealed class Outbox(
                 }
                 if (slot.Blocked || slot.At > now + settings.AnswerWait)
                 {
-                    return current;
+                    // The slots come from two reads. A request sent between them is planned
+                    // behind itself, so it is waiting only if it still is after both.
+                    var after = await store.GetAsync(request.Id, cancellationToken) ?? request;
+                    if (after.State != PostRequest.Waiting)
+                    {
+                        continue;
+                    }
+                    return after;
                 }
             }
             await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
